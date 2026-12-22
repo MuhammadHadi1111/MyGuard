@@ -1,0 +1,44 @@
+name: CodeQL
+
+# Static security checks for the server code (TypeScript).
+# Results appear on the repo Security tab (Code scanning).
+# Note: on a PRIVATE repository, CodeQL upload needs GitHub Advanced Security.
+# Without it, the analyze step reports the upload error but does not fail the run.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - ".github/workflows/codeql.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "server/**"
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  analyze:
+    name: Analyze server (JavaScript/TypeScript)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+
+      - name: Run CodeQL analysis
+        continue-on-error: true
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:javascript-typescript"

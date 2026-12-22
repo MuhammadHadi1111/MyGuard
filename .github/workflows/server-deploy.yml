@@ -1,25 +1,26 @@
 name: Deploy server (optional, Cloudflare Workers)
 
-# Optional. Use this if you want to deploy the server from GitHub (for
-# example from the GitHub app on a phone) instead of running `wrangler deploy`
-# on a computer.
+# Optional. Deploy the server from GitHub (for example from the GitHub app on
+# a phone) instead of running `wrangler deploy` on a computer.
+#
+# This workflow runs ONLY when you start it by hand:
+#   Actions -> Deploy server (optional, Cloudflare Workers) -> Run workflow
+# A normal push does not start it, so the repo stays green without the
+# Cloudflare secrets.
 #
 # Before the first run, add these repository secrets
 # (GitHub > Settings > Secrets and variables > Actions):
 #   CLOUDFLARE_API_TOKEN  - token with "Edit Cloudflare Workers" + D1 edit access
 #   CLOUDFLARE_ACCOUNT_ID - your Cloudflare account id
 #   D1_DATABASE_ID        - the id of the "myguard-db" D1 database
+# When a secret is missing, the run stops early and logs a clear skip line.
 #
-# Server settings (ALLOWED_EMAIL, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET,
-# SESSION_SECRET, VT_API_KEY) are Worker secrets, set once in the Cloudflare
-# dashboard or with `npx wrangler secret put`. They are not needed here.
+# Server settings (ALLOWED_EMAIL, ALLOWED_EMAIL_2, GITHUB_CLIENT_ID,
+# GITHUB_CLIENT_SECRET, SESSION_SECRET, VT_API_KEY, and optional
+# GROQ_API_KEY / GEMINI_API_KEY) are Worker secrets. Set them once in the
+# Cloudflare dashboard. They are not needed here.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "server/**"
-      - ".github/workflows/server-deploy.yml"
   workflow_dispatch:
 
 permissions:
@@ -29,33 +30,58 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      - name: Check the Cloudflare secrets
+        id: check
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+        run: |
+          missing=""
+          [ -z "$CLOUDFLARE_API_TOKEN" ] && missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -z "$D1_DATABASE_ID" ] && missing="$missing D1_DATABASE_ID"
+          if [ -n "$missing" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped: the Cloudflare secrets are not set ($missing )."
+            echo "Add them in GitHub > Settings > Secrets and variables > Actions, then start this workflow again."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare secrets are present. Starting the deploy."
+          fi
+
       - name: Check out the code
+        if: steps.check.outputs.run == 'true'
         uses: actions/checkout@v4
 
       - name: Set up Node 22
+        if: steps.check.outputs.run == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
       - name: Install server dependencies
+        if: steps.check.outputs.run == 'true'
         working-directory: server
         run: npm install --no-audit --no-fund
 
       - name: Type check and test the server
+        if: steps.check.outputs.run == 'true'
         working-directory: server
         run: |
           npx tsc --noEmit
           npx vitest run
 
       - name: Put the real D1 database id into wrangler.toml
+        if: steps.check.outputs.run == 'true'
         working-directory: server
         env:
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
         run: |
-          if [ -z "$D1_DATABASE_ID" ]; then echo "Missing secret D1_DATABASE_ID"; exit 1; fi
           sed -i "s/00000000-0000-0000-0000-000000000000/$D1_DATABASE_ID/" wrangler.toml
 
       - name: Apply database migrations
+        if: steps.check.outputs.run == 'true'
         working-directory: server
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -63,8 +89,13 @@ jobs:
         run: npx wrangler d1 migrations apply myguard-db --remote
 
       - name: Deploy the Worker
+        if: steps.check.outputs.run == 'true'
         working-directory: server
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy
+
+      - name: Done
+        if: steps.check.outputs.run == 'true'
+        run: echo "Deploy finished."

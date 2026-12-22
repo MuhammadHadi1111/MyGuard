@@ -1,0 +1,64 @@
+name: OWASP ZAP baseline (site)
+
+# Light security scan of the deployed MyGuard website.
+# Start it by hand: Actions -> OWASP ZAP baseline (site) -> Run workflow,
+# and type the site URL (for example https://myguard.<name>.workers.dev).
+# If no URL is given, or the site does not answer, the run logs a clear
+# skip line and stops green. ZAP runs passive checks only (no attacks).
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Site URL to scan (https://myguard.<name>.workers.dev)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  zap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the target URL
+        id: check
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [ -z "$TARGET" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped: no target URL given. Start this workflow with the site URL to scan."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Target: $TARGET"
+          fi
+
+      - name: Check that the site answers
+        id: reach
+        if: steps.check.outputs.run == 'true'
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 "$TARGET" || true)
+          echo "The site answered with HTTP $code."
+          if [ "$code" -ge 200 ] && [ "$code" -lt 500 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped: the site did not answer. Deploy the server first (see docs/SETUP.md)."
+          fi
+
+      - name: ZAP baseline scan
+        if: steps.check.outputs.run == 'true' && steps.reach.outputs.run == 'true'
+        uses: zaproxy/action-baseline@v0.14.0
+        continue-on-error: true
+        with:
+          target: ${{ inputs.target }}
+          allow_issue_writing: false
+          fail_action: false
+
+      - name: Summary
+        run: |
+          echo "Findings from the ZAP step (if any) are in the report artifact and the step log."
+          echo "Write each real finding and its fix in docs/lessons.md."
