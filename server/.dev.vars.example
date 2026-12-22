@@ -1,0 +1,10 @@
+# Copy this file to .dev.vars for local development (wrangler dev).
+# Never commit .dev.vars or real keys.
+
+ALLOWED_EMAIL=owner@example.com
+GITHUB_CLIENT_ID=your_github_oauth_client_id
+GITHUB_CLIENT_SECRET=your_github_oauth_client_secret
+# Any long random text, at least 16 characters. Example: openssl rand -hex 32
+SESSION_SECRET=change_me_to_a_long_random_value
+# VirusTotal API key (free account). Leave out to run without VirusTotal.
+VT_API_KEY=
