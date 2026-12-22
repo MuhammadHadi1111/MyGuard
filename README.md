@@ -2,6 +2,9 @@
 
 A private security checker for Android phones. One person (the admin) runs the server and the admin panel. Each phone has the MyGuard app.
 
+**Install the app on a phone (no computer): [docs/INSTALL.md](docs/INSTALL.md)** — open the release link, tap the APK, install.
+Release link: https://github.com/MuhammadHadi1111/MyGuard/releases/latest
+
 - **Cloud server + website** (`server/`): Cloudflare Worker + D1 (SQLite), TypeScript, Hono. Two admin emails (GitHub login), user accounts (username + password), many phones, app labels, VirusTotal hash checks, hidden apps, device health, help chat.
 - **Android app** (`android/`): Kotlin, no third-party libraries. 10-minute background scan, three labels, notifications, app lock, hidden apps, offline scans, Wi-Fi guard, VPN filter, help chat, sign-in to the website inside the app.
 
@@ -78,14 +81,18 @@ Admins sign in with GitHub when their **verified** email is one of the two admin
 
 ## Part 2: Install the APK
 
-1. Open the repository on GitHub and go to **Actions → Build Android APK** (run it with **Run workflow** if there is no run yet).
-2. Open the newest run and download the artifact **MyGuard-debug-apk** (it is a `.zip`).
-3. Unzip it on the phone and open `app-debug.apk`. Allow "Install unknown apps" for the browser or Files app when Android asks.
-4. Open **MyGuard**. Type the server URL. Type the pairing code (made on the website Devices tab) or a device key. Tap **Connect with pairing code** (or **Save device key**).
-5. Open **Device checks** in the app and do the three steps: exact alarms, ColorOS auto-launch/background, notifications.
-6. Tap **Scan now** on the Dashboard.
+The simplest way, no computer: [docs/INSTALL.md](docs/INSTALL.md).
 
-The APK is a debug build signed with the debug key. That is fine for a private app installed by sideloading.
+1. Open https://github.com/MuhammadHadi1111/MyGuard/releases/latest on the phone.
+2. Under **Assets**, tap **MyGuard-1.2.apk** (the newest version number). It installs directly; no zip, no unzip.
+3. Allow "Install unknown apps" for the browser when Android asks. Tap **Install**, then **Open**. If Play Protect warns, tap **More details → Install anyway**.
+4. Type the server URL. Type the pairing code (made on the website Devices tab) or a device key. Tap **Connect with pairing code** (or **Save device key**).
+5. Open **Device checks** in the app and do the three steps: exact alarms, ColorOS auto-launch/background, notifications.
+6. Tap **Scan now** on the Dashboard. Go to **Settings → App lock → Set PIN** to set a PIN.
+
+The **Build Android APK** workflow builds the APK on every push that changes `android/` (and by hand), uploads the artifact **MyGuard-debug-apk**, and then creates or updates the GitHub Release tagged `latest` with the APK attached. The release notes are one line: "MyGuard APK". Only a run on `main` publishes the release.
+
+The APK is signed with a fixed test key (`android/keystore.b64`, kept in the repo on purpose, not a secret), so a new version installs over the old one and keeps the PIN, the server URL and the history.
 
 ## Part 3: Use it
 
@@ -111,4 +118,6 @@ npx vitest run
 
 Android: `gradle assembleDebug` and `gradle lintDebug` in `android/` (or the **Build Android APK** workflow).
 
-More: [docs/TESTING.md](docs/TESTING.md) (phone test steps), [docs/LIMITS.md](docs/LIMITS.md) (honest limits), [docs/lessons.md](docs/lessons.md) (failures and fixes).
+App version: 1.2 (versionCode 3). It is shown in the app (Dashboard and Settings), in Device checks, and sent with every scan, so the admin panel shows the phone's version and flags an update when it is older than 1.2. An update over the old app keeps the PIN, the server URL and the history.
+
+More: [docs/INSTALL.md](docs/INSTALL.md) (install on a phone), [docs/TESTING.md](docs/TESTING.md) (phone test steps), [docs/LIMITS.md](docs/LIMITS.md) (honest limits), [docs/lessons.md](docs/lessons.md) (failures and fixes).
