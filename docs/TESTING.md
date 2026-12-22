@@ -1,131 +1,149 @@
-# MyGuard: test on the phone, milestone by milestone
+# MyGuard: test on your phone, milestone by milestone
 
-Do the steps in order. Each milestone says what you should see. If something is different, tell me the milestone number and the exact message.
+Do the steps in order. Each milestone says what you should see. If something is different, note the milestone letter, what you saw, and the exact message.
 
----
-
-## Milestone 1: The app builds and opens
-
-1. In GitHub, open **Actions → Build Android APK**.
-2. Check: the run is green and it has an artifact named **MyGuard-debug-apk**.
-3. Download the artifact on the phone, unzip it, open `app-debug.apk`, install it.
-4. Open **MyGuard** from the app list.
-
-**You should see:** the MyGuard screen with the Status card ("Not set up yet"), the buttons **Scan now**, **Help and permissions**, **Wi-Fi scan**, and the **First-time setup** card. No crash.
-
-**Not tested by me:** the screen was built and compiled into a valid APK, but I could not run it on a phone or emulator. If a screen looks wrong, tell me.
+**Only you can test these on the Oppo A6t 5G (ColorOS).** The code was compiled, the server tests pass, and the APK builds, but no step below was run on a real phone in this round. The list at the end says what is untested.
 
 ---
 
-## Milestone 2: The website login is locked to one email
+## A. Accounts, roles and passwords
 
-1. On the phone browser, open your Worker address (`https://myguard.<name>.workers.dev`).
-2. Tap **Sign in with GitHub** and use your GitHub account.
-3. Log out. Open the address in a private tab and try **another** GitHub account.
+1. Open the website (`https://myguard.<name>.workers.dev`) in the phone browser.
+2. **You should see:** "Sign in with GitHub (admin)" and below it **Username**, **Password**, **Sign in**, and the line "No self sign up."
+3. Tap **Sign in with GitHub** with your admin account. **You should see:** the MyGuard page, your email, an **Admin** badge and the tabs Dashboard, Devices, Users, Help, Settings.
+4. Try a wrong password on the username form (any name): **You should see:** "Wrong username or password."
+5. Try 11 wrong passwords quickly: after 10 tries **You should see:** "Too many tries. Wait 15 minutes and try again."
+6. Open **Users**. Create `joshua` with a password of 8+ characters. **You should see:** the user in the list with "Active".
+7. Log out. Sign in as `joshua`. **You should see:** only the tabs Dashboard, Help, Settings (no Devices or Users).
+8. As `joshua`, open `https://<worker>/api/admin/overview` in the browser address bar. **You should see:** `{"error":"Admin only."}` (code 403).
+9. As admin, tap **Reset password** on `joshua` and set a new one. **You should see:** the old password fails, the new one works. A session that was open in another tab must log in again.
+10. As admin, tap **Disable** on `joshua`. **You should see:** `joshua` cannot sign in ("This account is disabled") and the user's phone stops sending scans.
+11. Tap **Enable** again to undo it.
 
-**You should see:**
-- Your account: the MyGuard page, with "No scan has arrived yet".
-- The other account: "This account is not allowed". No login.
-- `https://<worker>/app` in a private tab sends you back to the login page.
-- Without `ALLOWED_EMAIL` set on the server, the login page says the server is not set up and shows no sign-in button.
+## B. App lock
 
----
+1. Open the app after setup. If a PIN is set, **You should see:** "Locked" with a PIN box. If the phone has an account linked and no PIN, **You should see:** a password box ("The server checks it").
+2. First time with no PIN: go to **Settings → App lock → Set PIN**. Pick 4 to 12 digits. **You should see:** "PIN saved."
+3. Tap **Lock** at the top. **You should see:** the lock screen. A wrong PIN says "Wrong PIN."; the right PIN opens the app.
+4. Open the app, press Home, wait more than 3 minutes, come back. **You should see:** the lock screen again.
+5. With no PIN and an account on the phone: type the account password. Wrong password: "Wrong password." Right password: opens. With no internet: "Cannot reach the server…" (use a PIN for offline unlock).
+6. Reinstall the app (or **Settings → Reset connection**). **You should see:** the first-run setup screen again.
 
-## Milestone 3: First scan from the phone to the website
+## C. App sections
 
-1. On the website: **Settings → Device key → Create a device key**. Copy the key.
-2. In the app: paste the server URL and the key. Tap **Save and test**.
-3. Tap **Scan now** and wait.
-4. Look at the website with the page open.
+1. Open the app and unlock. **You should see:** the tab row: Dashboard, Device checks, Wi-Fi guard, VPN filter, Help chat, History, Settings.
+2. **Dashboard:** Protection score, Dangerous / Check / No known problem counts, Last scan sent, Last check on phone, Waiting to send, Next 10-minute scan, **What changed in the last scan**, and the app list with the three coloured labels and reasons.
+3. Tap **Scan now**. **You should see:** the message changes and the app list updates from the server.
+4. Open another tab and wait for the 10-minute scan. **You should see:** the app still scans (check the website last scan time or open Dashboard after).
 
-**You should see:**
-- App: "Saved. The server accepted the key." Then after the scan: "Scan sent. N dangerous app(s) not trusted…". The Status card shows **Last scan sent** and **Next scan**.
-- Website, without a reload: the counts (Dangerous / Check / No known problem), the phone name "OPPO A6t 5G", the security patch date, the apps list with a label and a reason for every app, and one entry in **Scan history**.
-- Device card: warnings for the things that are wrong on the phone (for example "Private DNS is off") and a note "Added user certificates: Android does not let an app read this list…".
-- Tap the history entry: it opens the apps of that scan.
+## D. Help chat
 
-**Negative test:** in the app Settings, change the key to `wrong-key-12345678` and tap **Save and test**.
-**You should see:** "Not saved: Device key is wrong." Then paste the right key again.
+1. Open **Help chat** in the app. Ask "How do I connect a new phone?" with no internet. **You should see:** a simple answer from the built-in guide, marked "Offline: answer from the built-in guide."
+2. Turn internet on. Ask "What do the labels mean?". **You should see:** an answer and "(From the built-in guide. AI answers need the server key…)" or "(From the AI model on your server.)" if `GROQ_API_KEY` or `GEMINI_API_KEY` is set on the server.
+3. Do the same on the website (**Help** tab). Same answers.
 
----
+## E. Hidden apps
 
-## Milestone 4: VirusTotal queue and trust
+1. App → **Settings → Hidden apps**. Turn on 2 or 3 apps (for example Firefox or YouTube). **You should see:** "Hidden now: N" goes up.
+2. Tap **Scan now (send the change)**. **You should see:** the message "Scan sent…".
+3. Open the **Dashboard**. **You should see:** the hidden apps are gone from the list, and "N hidden app(s) are not shown here. They are still scanned and checked."
+4. Open the website as admin. **You should see:** those apps are not in the list, the counts do not include them, the history does not show them, and **Devices → All devices** shows "N hidden app(s) on this phone."
+5. A hidden app that would be Dangerous does not send a notification.
 
-If `VT_API_KEY` is set on the server:
+## F. Admin panel and device health
 
-1. Right after the first scan, the website shows "Check" with "The VirusTotal check is in the queue…" for new apps, and a note "N app(s) wait for a VirusTotal result".
-2. Leave the page open and wait. The server does 4 lookups per minute.
+1. Website → **Devices**. **You should see:** every device with Main/Connected badges, account or "No account (PIN lock only)", model, Android version, MyGuard version, last check-in, last scan, and problems with a **Fix:** line.
+2. On the phone, turn off notifications for MyGuard, then **Scan now**. **You should see:** the problem "Notifications are blocked. Risk warnings will not show." and the fix hint. Allow notifications again and scan.
+3. Turn off exact alarms and scan. **You should see:** "Exact alarms are not allowed. Scans can be late."
+4. Turn battery optimization on for MyGuard and scan. **You should see:** "Battery optimization is on for MyGuard. Android may stop scans."
+5. Leave a phone off the internet for more than 30 minutes. **You should see:** "The app has not checked in for N min." After 24 hours: "The phone has been offline for N h."
+6. If the app version is older than 1.1: "The app is version … The newest version is 1.1."
+7. **You should see** the note at the bottom: MyGuard can only report what each phone tells it about itself; it cannot see files or damage on another phone.
 
-**You should see:** the queue note counts down. Apps change to **No known problem** ("VirusTotal found no problems in N security engines") or stay **Check** / become **Dangerous** when VirusTotal has a suspicious or malicious result. The page updates by itself.
+## G. Many devices
 
-3. Open **Settings** on the website: "Checked files (cached)" grows, "In queue" falls. Under VirusTotal you can see "Lookups today: x / 480".
+1. Website → **Devices → Connect a new device**. Type a name, pick an account (or "No account"), tap **Make pairing code**. **You should see:** a code like `ABCD-2345` and "Valid for 15 minutes, one use only."
+2. On the second phone: open MyGuard, type the server URL and the code, tap **Connect with pairing code**. **You should see:** "Connected: …".
+3. **You should see** on the website: the new device appears. Type the code a second time: "The pairing code is wrong or too old."
+4. Tap **Make main** on the other device. **You should see:** the Main badge moves.
+5. Tap **Disconnect** on a device. **You should see:** its app gets "Device key is wrong, or this device was disconnected." on the next send.
+6. Tap **New device key** on a device. **You should see:** a key shown one time. Paste it in the app (Settings → Reset connection, then first-run "Save device key").
+7. As user `joshua`, sign in on the website. **You should see:** only Joshua's phone, not the other devices.
 
-Trust test:
+## H. Offline
 
-4. In the app list, tap **Trust** on any app.
-**You should see:** the button changes to **Untrust**, the Trusted filter count goes up, and the label stays the same. The **Trusted** filter shows the app.
+1. On the phone: aeroplane mode ON. Open the app, tap **Scan now**. **You should see:** a message that the scan is saved on the phone, and "Waiting to send: 1".
+2. Open **History**. **You should see:** the scan with "Waiting to send".
+3. Aeroplane mode OFF. Tap **Scan now** (or wait for the 10-minute scan). **You should see:** "Sent N scans (offline scans + this one)…", Waiting to send: 0, and the website gets the scans.
 
-5. Tap **Trust** on the app that is **Dangerous** (if there is one).
-**You should see:** the next notification check does not warn about it again.
+## I. Wi-Fi guard
 
-If `VT_API_KEY` is empty: every app shows **Check** with "VirusTotal is not set up on the server, so this app was not checked." This is correct behavior, not a bug.
+1. App → **Wi-Fi guard**. **You should see:** "This network now" with "On Wi-Fi" (or "On mobile data"), the warnings you have, and the limits card ("What the guard checks, and when").
+2. Tap **Check now** on your home Wi-Fi. **You should see:** either "No warning from the checks MyGuard can do." or a warning about a new network the first time the gateway/DNS changes.
+3. Join a Wi-Fi with a sign-in page (a hotel, café or shop). **You should see:** "This Wi-Fi has a captive portal…" and/or "Unusual DNS setting…".
+4. A Wi-Fi with a proxy set on the phone: **You should see** "A proxy is set on this Wi-Fi…".
+5. Turn Wi-Fi off and on again or open the app. **You should see:** the guard checks again (Android may not wake the app for every change in the background; this is written in the card).
+6. Tap **Open manual network scan** and then **Scan the local network**. **You should see:** the existing network scan screen with the limits card.
 
----
+## J. VPN filter
 
-## Milestone 5: 10-minute schedule and notifications (the important one)
+1. App → **VPN filter**. Pick one app you do not need right now (for example a browser). Tap **Start filter**. **You should see:** the Android "Connection request" dialog. Allow it.
+2. **You should see:** "Filter is ON", and a key icon (🔑) in the status bar. Open the picked app: it has no internet. Open another app (not picked): it works.
+3. Tap **Stop filter**. **You should see:** the key icon goes away and the picked app has internet again.
+4. Turn on another VPN app while the filter is on. **You should see:** Android allows only one VPN; MyGuard's filter stops.
+5. **You should see** the limits text: cannot stop a hacker, cannot see other devices' traffic, only one VPN at a time.
 
-1. App → **Help and permissions** → do all three steps (exact alarms, app info → auto-launch / background activity, battery optimization).
-2. Go back. Status card should show:
-   - "Exact alarms: allowed"
-   - "Notifications: allowed"
-   - "Battery optimization: off for MyGuard (good)"
-   - "Next scan: <time> (in N min)"
-3. Lock the phone and wait 10 to 12 minutes. Do not open the app.
-4. Open the website and watch the **Last scan** time in the summary line. It changes on every scan that sent data. A scan that finds no change sends nothing, so the website time does NOT change; the app's "Last check on phone" does.
-5. Restart the phone. Unlock it once. Wait up to 10 minutes. The app schedules the next scan after the boot message.
+## K. Sign in to server from the app
 
-**You should see:** scans keep running while the phone is locked. If the phone stays locked for hours, Android may delay more than 10 minutes in deep sleep; check **Last check on phone** in the app after you unlock.
+1. App → **Settings → Sign in to server (open the website)**. **You should see:** the MyGuard login page inside the app.
+2. Sign in with the account username and password (or GitHub for an admin). **You should see:** the dashboard inside the app. Back button goes back inside the website first.
 
-**Notification test (needs one Dangerous app):** the easiest way is a test app installed from a file (not from the Play Store) that asks for SMS. Install it, keep it, and wait for the next scan (or tap **Scan now**).
-- **You should see:** a notification "MyGuard: Dangerous app", with the app name and the reason. Tap it: the uninstall screen opens. For a system app: App info opens. The notification has an **App settings** button.
-- If the app is marked Trusted on the website, the next check does not notify about it.
+## L. Deploy readiness
 
-**Honest limit:** if the exact alarm switch is off, the status line says "Exact alarms: NOT allowed. Scans can be late." Scans then run on Android's inexact schedule.
+1. GitHub → **Actions**. **You should see:** the "Deploy server (optional, Cloudflare Workers)" workflow does NOT start on a normal push.
+2. Start it by hand with no Cloudflare secrets. **You should see:** the run is green and the log says "Skipped: the Cloudflare secrets are not set".
+3. Nothing was deployed for you. Deploy when your Cloudflare account and D1 database are ready (docs/SETUP.md).
 
----
+## M. Security checks
 
-## Milestone 6: Wi-Fi scan (optional feature)
+1. GitHub → **Actions**. Run **CodeQL** (or wait for a push to `main`). **You should see:** a run with the analyze job.
+2. On a private repo without GitHub Advanced Security: the CodeQL upload step shows an error message, but the run stays green. The Security tab shows nothing. That is a GitHub plan limit, not a code problem.
+3. GitHub → **Security → Dependabot**. **You should see:** Dependabot alerts after it checks the repo, and update pull requests once a week.
+4. Start **OWASP ZAP baseline (site)** by hand with your site URL. **You should see:** the report in the run. With no URL or a site that does not answer: "Skipped: …" and a green run.
+5. Turn on **Secret scanning** and **Push protection** in Settings → Code security (docs/SETUP.md, step 10).
 
-1. App → **Wi-Fi scan**.
-2. **You should see:** "This phone on the network" with Interface, IPv4 address, Subnet, Gateway and DNS, and a note that the Wi-Fi name is not shown.
-3. Tap **Scan the local network** and wait.
-4. **You should see:** "Probed N addresses. M answered on a probed port." and a list with the gateway marked "(gateway, usually the router)" plus other addresses that answered. The limits card explains that this is not a full device list, and why (Android blocks the ARP table without root).
-5. Turn Wi-Fi off and open the screen again. **You should see:** "The phone is not on Wi-Fi now…" and no scan runs.
+## N. Finish
 
-**Honest limit:** a device that is off, asleep, or blocks ports 80, 443, 22, 445, 8080, 554 and 53 will not show. That is normal.
-
----
-
-## Server checks (for a computer)
+Server tests (for a computer):
 
 ```bash
 cd server
-npx tsc --noEmit      # types
-npx vitest run        # 43 tests: login wall, device key, scan API, risk rules, VirusTotal queue and 429 handling
+npx tsc --noEmit
+npx vitest run
 ```
 
-Local run with a real D1 database:
+Android build (or the **Build Android APK** workflow, then download **MyGuard-debug-apk**):
 
 ```bash
-cd server
-cp .dev.vars.example .dev.vars    # fill in values
-npx wrangler d1 migrations apply myguard-db --local
-npx wrangler dev --test-scheduled
+cd android
+gradle assembleDebug
+gradle lintDebug
 ```
 
-## What to send me if a test fails
+## What is NOT tested on a real phone
 
-- The milestone number.
+- Every screen of the new app on ColorOS 15 (Oppo A6t 5G): lock screen, tabs, hidden apps list, help chat, history, VPN filter dialogs, WebView sign-in.
+- The time-based checks: auto lock after 3 minutes, 10-minute background scan after a reboot, the Wi-Fi guard after a real network change.
+- The VPN filter with real apps: that the picked apps get no internet and the others still work, and what happens with another VPN app on.
+- The WebView sign-in cookie behavior with the site.
+- CodeQL / Dependabot / ZAP runs on GitHub (the build machine cannot run them).
+- The Cloudflare Workers + D1 deploy with your real account.
+
+If one of these fails, tell me the milestone letter, what you saw, and the exact message.
+
+## What to send if a test fails
+
+- The milestone letter.
 - What you saw (text or a screenshot).
 - The exact message on the app screen or the website.
-- If it is a scan problem: the app's Status card text (Last scan sent / Last check on phone / Next scan).
+- For a scan problem: the app's Dashboard status text (Last scan sent / Last check on phone / Next 10-minute scan / Waiting to send).
