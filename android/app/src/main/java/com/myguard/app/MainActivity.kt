@@ -1,6 +1,7 @@
 package com.myguard.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -263,6 +264,7 @@ class MainActivity : Activity() {
 
     // -------------------------------------------------------------- main UI
 
+    @SuppressLint("SetTextI18n") // English-only private app; UI text is plain strings.
     private fun buildMain(): View {
         val (scroll, col) = Ui.scroll(this)
 
@@ -378,6 +380,7 @@ class MainActivity : Activity() {
         sb.append("Waiting to send: ").append(waiting).append(if (waiting > 0) " (offline scans)" else "").append("\n")
         val next = Prefs.nextScanAt(this)
         sb.append("Next 10-minute scan: ").append(if (next > 0) Ui.fmtTime(next) + " (" + Ui.until(next) + ")" else "scheduled soon").append("\n")
+        sb.append("MyGuard version: ").append(Health.appVersion(this)).append("\n")
         if (cached != null) sb.append("Server result from: ").append(Ui.fmtAgo(Prefs.cachedAt(this))).append("\n")
         sb.append("Server: ").append(Prefs.serverUrl(this))
         card.addView(Ui.text(this, sb.toString().trimEnd(), 14f))
@@ -508,6 +511,7 @@ class MainActivity : Activity() {
         val server = Ui.card(this, 8)
         Ui.cardTitle(this, server, "Server and account")
         Ui.body(this, server, "Server: " + Prefs.serverUrl(this), 14f)
+        Ui.body(this, server, "MyGuard version: " + Health.appVersion(this), 14f)
         val acc = Prefs.accountUsername(this)
         Ui.body(this, server, if (acc.isEmpty()) "No account is linked to this phone. The app lock uses a PIN only." else "Linked account: $acc. The app lock accepts this account's password.", 14f)
         val dev = cached?.optString("deviceName", "") ?: ""

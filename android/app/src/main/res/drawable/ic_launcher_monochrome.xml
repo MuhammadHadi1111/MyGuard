@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Single-colour shield and check mark for themed icons. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,26 L78,35 L78,55 C78,69 68,79 54,84 C40,79 30,69 30,55 L30,35 Z M44,54 L51,61 L65,45 L69,49 L51,69 L40,58 Z" />
+</vector>

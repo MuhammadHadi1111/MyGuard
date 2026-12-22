@@ -25,6 +25,8 @@
 
     <application
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -88,9 +90,12 @@
         </service>
 
         <!-- Wi-Fi guard: checks the network when Android reports a change. -->
+        <!-- BatteryLife warning kept on purpose: the guard needs network change
+             broadcasts. Not a Play Store app; it is installed from a private release. -->
         <receiver
             android:name=".WifiChangeReceiver"
-            android:exported="false">
+            android:exported="false"
+            tools:ignore="BatteryLife">
             <intent-filter>
                 <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
                 <action android:name="android.net.wifi.STATE_CHANGE" />
