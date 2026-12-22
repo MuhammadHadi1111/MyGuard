@@ -18,6 +18,8 @@ describe('web pages', () => {
     expect(html).toContain('What changed in the last scan');
     expect(html).toContain('Help chat');
     expect(html).toContain('Pairing code');
+    // Help chat from the page carries the CSRF header.
+    expect(html).toContain("'x-myguard': 'web'");
   });
 
   it('a normal user page has no admin tabs', () => {

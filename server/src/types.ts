@@ -18,7 +18,7 @@ export interface Env {
 }
 
 /** The app version that the server knows about. Older apps get an "update" hint. */
-export const LATEST_APP_VERSION = '1.1';
+export const LATEST_APP_VERSION = '1.2';
 
 export type Label = 'ok' | 'check' | 'dangerous';
 export type InstallSource = 'play' | 'system' | 'other';

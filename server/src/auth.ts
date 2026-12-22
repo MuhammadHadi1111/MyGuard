@@ -137,6 +137,8 @@ export interface TokenPayload {
   n?: string;
   /** user session version (to end old sessions on password reset or disable) */
   v?: number;
+  /** random nonce so every token is unique, even two logins in the same second */
+  j?: string;
   iat: number;
   exp: number;
 }
@@ -150,7 +152,7 @@ export interface Session {
 }
 
 async function signToken(payload: TokenPayload, secret: string): Promise<string> {
-  const body = btoa(JSON.stringify(payload));
+  const body = btoa(JSON.stringify({ ...payload, j: randomHex(12) }));
   const sig = await hmacSignHex(body, secret);
   return `${body}.${sig}`;
 }
