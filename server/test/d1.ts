@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 // Load the built-in SQLite module at runtime (Vite does not list it as a built-in).
 type DatabaseSync = import('node:sqlite').DatabaseSync;
@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const migration = readFileSync(join(here, '..', 'migrations', '0001_init.sql'), 'utf8');
+const migrationsDir = join(here, '..', 'migrations');
+const migrations = readdirSync(migrationsDir)
+  .filter((f) => f.endsWith('.sql'))
+  .sort()
+  .map((f) => readFileSync(join(migrationsDir, f), 'utf8'));
 
 /**
  * Tiny D1 stand-in over Node's built-in SQLite, for tests only.
@@ -43,11 +47,20 @@ export function makeD1(sqlite: DatabaseSync) {
       };
       return api;
     },
+    async batch(stmts: { run: () => Promise<unknown> }[]) {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
+    async exec(sql: string) {
+      sqlite.exec(sql);
+      return { count: 1, duration: 0 };
+    },
   };
 }
 
 export function makeDb() {
   const sqlite = new SqliteDatabase(':memory:');
-  sqlite.exec(migration);
+  for (const m of migrations) sqlite.exec(m);
   return { sqlite, d1: makeD1(sqlite) as unknown as D1Database };
 }

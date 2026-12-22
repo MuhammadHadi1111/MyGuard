@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  adminEmails,
   constantTimeEqualHex,
-  createSession,
+  createAdminSession,
+  createUserSession,
   emailIsAllowed,
+  hashPassword,
+  isAdminEmail,
   sha256Hex,
   timingSafeEqualSecret,
   verifyDeviceKey,
-  verifySession,
+  verifyPassword,
+  verifyToken,
 } from '../src/auth';
 
 const SECRET = 'test-secret-that-is-long-enough';
@@ -26,52 +31,89 @@ describe('secret compare', () => {
   });
 });
 
-describe('session token', () => {
-  it('accepts a valid token for the allowed email', async () => {
-    const token = await createSession('Hadi@Example.com', SECRET);
-    const s = await verifySession(token, SECRET, 'hadi@example.com');
-    expect(s?.email).toBe('hadi@example.com');
+describe('admin emails', () => {
+  it('uses the two defaults when env values are empty', () => {
+    expect(adminEmails({})).toEqual(['workforme903@gmail.com', 'muhammadfha86@gmail.com']);
+    expect(isAdminEmail({}, 'WorkForme903@Gmail.com')).toBe(true);
+    expect(isAdminEmail({}, 'muhammadfha86@gmail.com')).toBe(true);
+    expect(isAdminEmail({}, 'someone@example.com')).toBe(false);
   });
 
-  it('rejects a token signed with another secret or tampered with', async () => {
-    const token = await createSession('hadi@example.com', SECRET);
-    expect(await verifySession(token, 'another-secret-long-enough', 'hadi@example.com')).toBeNull();
-    expect(await verifySession(token + 'x', SECRET, 'hadi@example.com')).toBeNull();
+  it('uses ALLOWED_EMAIL and ALLOWED_EMAIL_2 when set', () => {
+    const env = { ALLOWED_EMAIL: 'A@example.com', ALLOWED_EMAIL_2: 'b@example.com' };
+    expect(adminEmails(env)).toEqual(['a@example.com', 'b@example.com']);
+    expect(isAdminEmail(env, 'a@example.com')).toBe(true);
+    expect(isAdminEmail(env, 'workforme903@gmail.com')).toBe(false);
+  });
+});
+
+describe('password hashing', () => {
+  it('stores a salted PBKDF2 hash and never the plain password', async () => {
+    const hash = await hashPassword('correct horse battery');
+    expect(hash.startsWith('pbkdf2$100000$')).toBe(true);
+    expect(hash.includes('correct horse battery')).toBe(false);
+    const parts = hash.split('$');
+    expect(parts[2].length).toBe(32); // 16-byte salt in hex
+    expect(parts[3].length).toBe(64); // 32-byte hash in hex
+    const again = await hashPassword('correct horse battery');
+    expect(again).not.toBe(hash); // a new salt each time
+  });
+
+  it('accepts the right password and rejects a wrong or missing one', async () => {
+    const hash = await hashPassword('my-secret-pass');
+    expect(await verifyPassword('my-secret-pass', hash)).toBe(true);
+    expect(await verifyPassword('my-secret-pas', hash)).toBe(false);
+    expect(await verifyPassword('', hash)).toBe(false);
+    expect(await verifyPassword('my-secret-pass', null)).toBe(false);
+    expect(await verifyPassword('my-secret-pass', 'plain-text')).toBe(false);
+    expect(await verifyPassword('x', 'pbkdf2$1000$zz$00')).toBe(false);
+  });
+});
+
+describe('session tokens', () => {
+  it('creates and verifies an admin token', async () => {
+    const token = await createAdminSession('Hadi@Example.com', SECRET);
+    const p = await verifyToken(token, SECRET);
+    expect(p?.r).toBe('admin');
+    expect(p?.e).toBe('hadi@example.com');
+  });
+
+  it('creates and verifies a user token with its session version', async () => {
+    const token = await createUserSession(7, 'joshua', 3, SECRET);
+    const p = await verifyToken(token, SECRET);
+    expect(p?.r).toBe('user');
+    expect(p?.u).toBe(7);
+    expect(p?.v).toBe(3);
+    expect(p?.n).toBe('joshua');
+  });
+
+  it('rejects a token signed with another secret, tampered with, or expired', async () => {
+    const token = await createUserSession(1, 'joshua', 1, SECRET);
+    expect(await verifyToken(token, 'another-secret-long-enough')).toBeNull();
+    expect(await verifyToken(token + 'x', SECRET)).toBeNull();
     const [payload, sig] = token.split('.');
-    const forged = `${btoa(JSON.stringify({ e: 'evil@example.com', iat: 0, exp: 9999999999 }))}.${sig}`;
-    expect(await verifySession(forged, SECRET, 'hadi@example.com')).toBeNull();
+    const forged = `${btoa(JSON.stringify({ r: 'admin', e: 'evil@example.com', iat: 0, exp: 9999999999 }))}.${sig}`;
+    expect(await verifyToken(forged, SECRET)).toBeNull();
     expect(payload).toBeTruthy();
-  });
-
-  it('rejects another email even with a valid signature', async () => {
-    const token = await createSession('other@example.com', SECRET);
-    expect(await verifySession(token, SECRET, 'hadi@example.com')).toBeNull();
-  });
-
-  it('rejects an expired token', async () => {
     const old = Date.now() - 40 * 24 * 3600 * 1000;
-    const token = await createSession('hadi@example.com', SECRET, old);
-    expect(await verifySession(token, SECRET, 'hadi@example.com')).toBeNull();
-  });
-
-  it('rejects when no email or secret is configured', async () => {
-    const token = await createSession('hadi@example.com', SECRET);
-    expect(await verifySession(token, SECRET, '')).toBeNull();
-    expect(await verifySession(undefined, SECRET, 'hadi@example.com')).toBeNull();
-    expect(await verifySession('', SECRET, 'hadi@example.com')).toBeNull();
+    const expired = await createUserSession(1, 'joshua', 1, SECRET, old);
+    expect(await verifyToken(expired, SECRET)).toBeNull();
+    expect(await verifyToken(undefined, SECRET)).toBeNull();
+    expect(await verifyToken('', SECRET)).toBeNull();
   });
 });
 
 describe('GitHub email allowlist', () => {
-  it('allows only a verified email equal to ALLOWED_EMAIL', () => {
+  it('allows only a verified email that is one of the admin emails', () => {
     const emails = [
-      { email: 'hadi@example.com', verified: false, primary: true },
+      { email: 'workforme903@gmail.com', verified: false, primary: true },
       { email: 'other@example.com', verified: true, primary: false },
     ];
-    expect(emailIsAllowed(emails, 'hadi@example.com')).toBe(false);
+    expect(emailIsAllowed(emails, {})).toBe(false);
     emails[0].verified = true;
-    expect(emailIsAllowed(emails, 'HADI@example.com')).toBe(true);
+    expect(emailIsAllowed(emails, {})).toBe(true);
     expect(emailIsAllowed(emails, '')).toBe(false);
+    expect(emailIsAllowed([{ email: 'muhammadfha86@gmail.com', verified: true, primary: true }], {})).toBe(true);
   });
 });
 
