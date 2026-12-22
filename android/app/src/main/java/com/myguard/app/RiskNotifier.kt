@@ -22,6 +22,7 @@ import org.json.JSONObject
  */
 object RiskNotifier {
     private const val CHANNEL_ID = "risks"
+    private const val WIFI_CHANNEL_ID = "wifi"
 
     fun canNotify(ctx: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -62,6 +63,34 @@ object RiskNotifier {
         }
         Prefs.setLastNotified(ctx, now.toString())
         return posted
+    }
+
+    /** Wi-Fi guard warning. One notification per distinct warning text. */
+    fun notifyWifi(ctx: Context, key: String, text: String): Boolean {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        if (!canNotify(ctx)) return false
+        val ch = NotificationChannel(WIFI_CHANNEL_ID, "Wi-Fi guard", NotificationManager.IMPORTANCE_DEFAULT)
+        ch.description = "Warns when the phone joins a new or risky Wi-Fi."
+        nm.createNotificationChannel(ch)
+        val open = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pi = PendingIntent.getActivity(
+            ctx, 9001, open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        try {
+            val notif = Notification.Builder(ctx, WIFI_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle("MyGuard: Wi-Fi notice")
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(key.hashCode(), notif)
+            return true
+        } catch (t: Throwable) {
+            return false
+        }
     }
 
     private fun ensureChannel(nm: NotificationManager) {
