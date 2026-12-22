@@ -4,8 +4,23 @@ export const SESSION_COOKIE = 'mg_session';
 export const OAUTH_STATE_COOKIE = 'mg_oauth_state';
 export const SESSION_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
 
+/** Admin emails used when the env values are not set. */
+export const DEFAULT_ADMIN_EMAILS = ['workforme903@gmail.com', 'muhammadfha86@gmail.com'];
+
 export function normalizeEmail(email: string | null | undefined): string {
   return (email ?? '').trim().toLowerCase();
+}
+
+/** The two admin emails: defaults, overridden by env ALLOWED_EMAIL and ALLOWED_EMAIL_2. */
+export function adminEmails(env: { ALLOWED_EMAIL?: string; ALLOWED_EMAIL_2?: string }): string[] {
+  const first = normalizeEmail(env.ALLOWED_EMAIL) || DEFAULT_ADMIN_EMAILS[0];
+  const second = normalizeEmail(env.ALLOWED_EMAIL_2) || DEFAULT_ADMIN_EMAILS[1];
+  return [...new Set([first, second])];
+}
+
+export function isAdminEmail(env: { ALLOWED_EMAIL?: string; ALLOWED_EMAIL_2?: string }, email: string | null | undefined): boolean {
+  const e = normalizeEmail(email);
+  return !!e && adminEmails(env).includes(e);
 }
 
 export function bytesToHex(bytes: Uint8Array): string {
@@ -67,62 +82,148 @@ export async function hmacSignHex(data: string, secret: string): Promise<string>
   return bytesToHex(new Uint8Array(sig));
 }
 
-export interface Session {
-  email: string;
-  exp: number; // unix seconds
+// ---------------------------------------------------------------------------
+// Passwords: PBKDF2-SHA256 (WebCrypto). Workers allow at most 100,000 rounds.
+// ---------------------------------------------------------------------------
+
+export const PBKDF2_ITERATIONS = 100_000;
+
+async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: salt as unknown as BufferSource, iterations },
+    key,
+    256,
+  );
+  return new Uint8Array(bits);
 }
 
-/** Create a signed session token: base64url(payload).hex(hmac). */
-export async function createSession(
-  email: string,
+/** Hash a password for storage: `pbkdf2$iterations$saltHex$hashHex`. */
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await pbkdf2(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${bytesToHex(salt)}$${bytesToHex(hash)}`;
+}
+
+/** Check a password against a stored hash. Returns false for a bad or missing hash. */
+export async function verifyPassword(password: string, stored: string | null | undefined): Promise<boolean> {
+  if (!stored) return false;
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isFinite(iterations) || iterations < 10_000 || iterations > 200_000) return false;
+  if (!/^[0-9a-f]+$/i.test(parts[2]) || !/^[0-9a-f]+$/i.test(parts[3])) return false;
+  try {
+    const candidate = await pbkdf2(password, hexToBytes(parts[2]), Math.floor(iterations));
+    return constantTimeEqualHex(bytesToHex(candidate), parts[3].toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sessions: base64(json).hex(hmac). Admin, user and device tokens.
+// ---------------------------------------------------------------------------
+
+export type Role = 'admin' | 'user' | 'device';
+
+export interface TokenPayload {
+  r: Role;
+  /** admin: email. user: user id. device: device id. */
+  e?: string;
+  u?: number;
+  d?: number;
+  /** username (display only) */
+  n?: string;
+  /** user session version (to end old sessions on password reset or disable) */
+  v?: number;
+  iat: number;
+  exp: number;
+}
+
+export interface Session {
+  role: 'admin' | 'user';
+  email: string;
+  userId?: number;
+  username?: string;
+  exp: number;
+}
+
+async function signToken(payload: TokenPayload, secret: string): Promise<string> {
+  const body = btoa(JSON.stringify(payload));
+  const sig = await hmacSignHex(body, secret);
+  return `${body}.${sig}`;
+}
+
+export async function verifyToken(
+  token: string | undefined,
+  secret: string,
+  now: number = Date.now(),
+): Promise<TokenPayload | null> {
+  if (!token || !secret) return null;
+  const dot = token.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (sig.length !== 64) return null;
+  const expected = await hmacSignHex(body, secret);
+  if (!constantTimeEqualHex(expected, sig)) return null;
+  let parsed: TokenPayload;
+  try {
+    parsed = JSON.parse(atob(body)) as TokenPayload;
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (typeof parsed.exp !== 'number' || parsed.exp <= Math.floor(now / 1000)) return null;
+  if (parsed.r !== 'admin' && parsed.r !== 'user' && parsed.r !== 'device') return null;
+  return parsed;
+}
+
+export async function createAdminSession(email: string, secret: string, now: number = Date.now()): Promise<string> {
+  const nowSec = Math.floor(now / 1000);
+  return signToken(
+    { r: 'admin', e: normalizeEmail(email), iat: nowSec, exp: nowSec + SESSION_TTL_SEC },
+    secret,
+  );
+}
+
+export async function createUserSession(
+  userId: number,
+  username: string,
+  ver: number,
   secret: string,
   now: number = Date.now(),
 ): Promise<string> {
   const nowSec = Math.floor(now / 1000);
-  const payload = btoa(JSON.stringify({ e: normalizeEmail(email), iat: nowSec, exp: nowSec + SESSION_TTL_SEC }));
-  const sig = await hmacSignHex(payload, secret);
-  return `${payload}.${sig}`;
+  return signToken(
+    { r: 'user', u: userId, n: username, v: ver, iat: nowSec, exp: nowSec + SESSION_TTL_SEC },
+    secret,
+  );
 }
 
-/**
- * Verify a session token. Returns null for a bad signature, an expired
- * session, or an email that is not the allowed email.
- */
-export async function verifySession(
-  token: string | undefined,
+/** Short token returned to the app after a correct account unlock. */
+export async function createDeviceSession(
+  deviceId: number,
+  username: string,
   secret: string,
-  allowedEmail: string,
+  ttlSec: number = 60 * 60 * 24 * 7,
   now: number = Date.now(),
-): Promise<Session | null> {
-  if (!token || !secret || !allowedEmail) return null;
-  const dot = token.lastIndexOf('.');
-  if (dot <= 0) return null;
-  const payload = token.slice(0, dot);
-  const sig = token.slice(dot + 1);
-  if (sig.length !== 64) return null;
-  const expected = await hmacSignHex(payload, secret);
-  if (!constantTimeEqualHex(expected, sig)) return null;
-  let parsed: { e?: unknown; exp?: unknown };
-  try {
-    parsed = JSON.parse(atob(payload));
-  } catch {
-    return null;
-  }
-  if (typeof parsed.e !== 'string' || typeof parsed.exp !== 'number') return null;
-  if (normalizeEmail(parsed.e) !== normalizeEmail(allowedEmail)) return null;
-  if (parsed.exp <= Math.floor(now / 1000)) return null;
-  return { email: normalizeEmail(parsed.e), exp: parsed.exp };
+): Promise<string> {
+  const nowSec = Math.floor(now / 1000);
+  return signToken(
+    { r: 'device', d: deviceId, n: username, iat: nowSec, exp: nowSec + ttlSec },
+    secret,
+  );
 }
 
 export function isLoginConfigured(env: {
-  ALLOWED_EMAIL?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
 }): boolean {
   return Boolean(
-    normalizeEmail(env.ALLOWED_EMAIL) &&
-      env.GITHUB_CLIENT_ID?.trim() &&
+    env.GITHUB_CLIENT_ID?.trim() &&
       env.GITHUB_CLIENT_SECRET?.trim() &&
       env.SESSION_SECRET &&
       env.SESSION_SECRET.length >= 16,
@@ -130,7 +231,7 @@ export function isLoginConfigured(env: {
 }
 
 // ---------------------------------------------------------------------------
-// GitHub OAuth (the only way in)
+// GitHub OAuth (admin login)
 // ---------------------------------------------------------------------------
 
 export function githubAuthorizeUrl(clientId: string, origin: string, state: string): string {
@@ -203,21 +304,26 @@ export async function githubVerifiedEmails(
   }
 }
 
-/** True only when GitHub shows a verified email equal to the allowed email. */
-export function emailIsAllowed(emails: GithubEmail[], allowedEmail: string): boolean {
-  const want = normalizeEmail(allowedEmail);
-  if (!want) return false;
-  return emails.some((e) => e.verified && normalizeEmail(e.email) === want);
+/** True only when GitHub shows a verified email that is one of the admin emails. */
+export function emailIsAllowed(
+  emails: GithubEmail[],
+  allowed: string | string[] | { ALLOWED_EMAIL?: string; ALLOWED_EMAIL_2?: string },
+): boolean {
+  const list =
+    typeof allowed === 'string'
+      ? [normalizeEmail(allowed)].filter(Boolean)
+      : Array.isArray(allowed)
+        ? allowed.map(normalizeEmail).filter(Boolean)
+        : adminEmails(allowed);
+  if (list.length === 0) return false;
+  return emails.some((e) => e.verified && list.includes(normalizeEmail(e.email)));
 }
 
 // ---------------------------------------------------------------------------
 // Device key (sent by the phone in the X-Device-Key header)
 // ---------------------------------------------------------------------------
 
-/**
- * Check the phone's key against the stored SHA-256 hash in constant time.
- * Returns false when no key is set on the server.
- */
+/** Check the phone's key against the stored SHA-256 hash in constant time. */
 export async function verifyDeviceKey(provided: string | null, storedHash: string | null): Promise<boolean> {
   if (!storedHash) return false;
   const candidate = await sha256Hex(provided ?? '');
