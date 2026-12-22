@@ -44,19 +44,65 @@
         <activity
             android:name=".HelpActivity"
             android:exported="false"
-            android:label="Help and permissions" />
+            android:label="Device checks" />
+
+        <activity
+            android:name=".WifiGuardActivity"
+            android:exported="false"
+            android:label="Wi-Fi guard" />
+
+        <activity
+            android:name=".VpnFilterActivity"
+            android:exported="false"
+            android:label="VPN filter" />
+
+        <activity
+            android:name=".HelpChatActivity"
+            android:exported="false"
+            android:label="Help chat" />
+
+        <activity
+            android:name=".HiddenAppsActivity"
+            android:exported="false"
+            android:label="Hidden apps" />
+
+        <activity
+            android:name=".WebActivity"
+            android:exported="false"
+            android:label="Sign in to server" />
 
         <!-- Optional Wi-Fi scan feature. Delete this file and the wifi package to drop it. -->
         <activity
             android:name=".wifi.WifiScanActivity"
             android:exported="false"
-            android:label="Wi-Fi scan" />
+            android:label="Network scan" />
+
+        <!-- VPN filter: blocks the apps the user picks from using the internet. -->
+        <service
+            android:name=".VpnFilterService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
+        <!-- Wi-Fi guard: checks the network when Android reports a change. -->
+        <receiver
+            android:name=".WifiChangeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+                <action android:name="android.net.wifi.STATE_CHANGE" />
+            </intent-filter>
+        </receiver>
 
         <!-- Runs the 10-minute scan. Reschedules itself after each run. -->
         <receiver
             android:name=".ScanAlarmReceiver"
             android:exported="false" />
 
+        <!-- Keeps the VPN filter alive while it is on. -->
         <!-- Puts the 10-minute scan back after a reboot or an app update. -->
         <receiver
             android:name=".BootReceiver"
