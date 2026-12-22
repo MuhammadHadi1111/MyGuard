@@ -42,7 +42,7 @@ Android does not let a normal app do everything. MyGuard does not fake results. 
 ## Device health (admin panel)
 
 - Each scan sends the app version and what the app can see about itself: exact alarms allowed, notifications allowed, battery optimization off for MyGuard, scan alarm set.
-- Problems shown: app not running (no check-in for 30 minutes), offline for more than 24 hours, scan alarm off, exact alarms off, notifications blocked, battery optimization on, update available (older than version 1.1).
+- Problems shown: app not running (no check-in for 30 minutes), offline for more than 24 hours, scan alarm off, exact alarms off, notifications blocked, battery optimization on, update available (older than version 1.2).
 - Each problem has a short fix hint. The panel cannot repair another phone; it only tells you what to do on that phone.
 
 ## Offline
@@ -72,7 +72,12 @@ Android does not let a normal app do everything. MyGuard does not fake results. 
 
 - **Admin login**: GitHub OAuth, then the verified email must equal `ALLOWED_EMAIL` or `ALLOWED_EMAIL_2` (defaults `workforme903@gmail.com` and `muhammadfha86@gmail.com`). GitHub admin login works when `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` are set.
 - **User login**: username and password made by an admin in the admin panel. No self sign up. Passwords are stored as PBKDF2-SHA256 (100,000 rounds, random salt). Plain passwords are never stored or logged.
-- **Sessions**: signed HttpOnly cookies, `Secure` on HTTPS, SameSite=Lax. A password reset, a disable, or a changed `SESSION_SECRET` ends old sessions.
+- **Sessions**: signed HttpOnly cookies, `Secure` on HTTPS, SameSite=Lax, 30-day expiry, a new random token on every login. A password reset, a disable, or a changed `SESSION_SECRET` ends old sessions. There is no email password-reset flow: the admin sets a new password for a user in the Users tab (with the signed-in admin session and the page CSRF header), and old sessions end at once.
+- **CSRF**: admin actions, trusting apps, device changes and the help chat need the `x-myguard: web` header and a same-site origin. Login and logout forms from another site are refused.
+- **Input limits**: scan uploads are capped at 2 MB (413 when larger), at most 3000 apps, with length limits on every text field. Pairing codes are 8 characters from a 32-character alphabet (40 bits), valid 15 minutes, one use only, with 20 tries per 15 minutes per IP.
+- **Security headers**: CSP, X-Frame-Options DENY, nosniff, Referrer-Policy no-referrer, HSTS on HTTPS, Permissions-Policy locks camera, microphone, location and USB.
+- **Hidden apps stay hidden on the server API**: the state API sends only the hidden count, never the hidden package names.
+- **Logs**: errors log only the error name and a short message, never passwords, session tokens, device keys or app data.
 - **Rate limit**: 10 failed logins per 15 minutes per IP and per username. 8 failed app-unlock tries per 5 minutes per device. 20 pairing tries per 15 minutes per IP.
 - **Roles on the server**: a normal user gets 403 on every admin API and sees only their own device and history.
 - **Device API**: every request must carry the device key. The server stores only its SHA-256 hash and compares in constant time. Rotating the key or disconnecting the device stops the old key at once. A disabled account stops its phones too.
