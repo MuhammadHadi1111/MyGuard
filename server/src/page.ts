@@ -535,7 +535,7 @@ const APP_JS = `
     fetch('/api/help', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-myguard': 'web' },
       body: JSON.stringify({ question: q })
     }).then(function(res){ return res.json().catch(function(){ return {}; }).then(function(d){ if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status)); return d; }); })
       .then(function(data){
