@@ -184,7 +184,7 @@ function scanBody(apps: unknown[], over: Record<string, unknown> = {}, deviceOve
       usbDebugging: false,
       privateDns: 'opportunistic',
       userCerts: 'unavailable',
-      appVersion: '1.1',
+      appVersion: '1.2',
       health: { exactAlarm: true, notifications: true, batteryOk: true, scanAlarmSet: true },
       ...deviceOver,
     },
@@ -623,7 +623,8 @@ describe('scans: what changed, hidden apps, history', () => {
     expect(data.apps.map((a: any) => a.package)).toEqual(['com.visible']);
     expect(data.counts.total).toBe(1);
     expect(data.hiddenCount).toBe(1);
-    expect(data.hiddenPackages).toEqual(['com.hidden.evil']);
+    // Hidden package names are not sent to the website at all, only the count.
+    expect(data.hiddenPackages).toBeUndefined();
     expect(data.history[0].appCount).toBe(1);
     expect(data.history[0].dangerous).toBe(0);
 
@@ -691,7 +692,7 @@ describe('device health in the admin overview', () => {
     expect(dev.appVersion).toBe('1.0');
     expect(dev.lastScanAt).toBeGreaterThan(0);
     expect(dev.lastSeenAt).toBeGreaterThan(0);
-    expect(overview.latestVersion).toBe('1.1');
+    expect(overview.latestVersion).toBe('1.2');
     expect(overview.honesty).toContain('cannot see files');
 
     // A healthy check-in with the current version clears the problems.
@@ -753,7 +754,7 @@ describe('app unlock and help chat', () => {
       env,
       '/api/help',
       { question: 'How do I connect a new phone with a pairing code?' },
-      { cookie: `mg_session=${admin}` },
+      { cookie: `mg_session=${admin}`, 'x-myguard': 'web' },
     );
     expect(res.status).toBe(200);
     const data = (await res.json()) as any;
@@ -776,7 +777,7 @@ describe('app unlock and help chat', () => {
         headers: { 'content-type': 'application/json' },
       });
     }) as typeof fetch;
-    const res = await jsonReq(env, '/api/help', { question: 'How do I open settings?' }, { cookie: `mg_session=${admin}` });
+    const res = await jsonReq(env, '/api/help', { question: 'How do I open settings?' }, { cookie: `mg_session=${admin}`, 'x-myguard': 'web' });
     const data = (await res.json()) as any;
     expect(data.source).toBe('ai');
     expect(data.aiConfigured).toBe(true);
@@ -785,7 +786,7 @@ describe('app unlock and help chat', () => {
 
     // Model error: the fixed guide still answers.
     globalThis.fetch = (async () => new Response('{}', { status: 500 })) as typeof fetch;
-    const res2 = await jsonReq(env, '/api/help', { question: 'How do hidden apps work?' }, { cookie: `mg_session=${admin}` });
+    const res2 = await jsonReq(env, '/api/help', { question: 'How do hidden apps work?' }, { cookie: `mg_session=${admin}`, 'x-myguard': 'web' });
     const data2 = (await res2.json()) as any;
     expect(data2.source).toBe('guide');
     expect(data2.aiConfigured).toBe(true);
@@ -808,5 +809,164 @@ describe('app unlock and help chat', () => {
     const data = (await res.json()) as any;
     expect(data.aiConfigured).toBe(true);
     expect(data.answer.length).toBeGreaterThan(10);
+  });
+});
+
+describe('security review', () => {
+  it('sets HttpOnly, SameSite=Lax, Secure cookies with an expiry and a new token on each login', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const first = await formLogin(env, 'nobody', 'x');
+    expect(first.status).toBe(303);
+
+    const id = await makeUser(env, admin);
+    expect(id).toBeGreaterThan(0);
+    const login = await formLogin(env, 'joshua', 'joshua-pass-1');
+    expect(login.status).toBe(303);
+    const raw = login.headers.getSetCookie().find((c) => c.startsWith('mg_session='));
+    expect(raw).toBeTruthy();
+    expect(raw).toContain('HttpOnly');
+    expect(raw).toContain('SameSite=Lax');
+    expect(raw).toContain('Secure');
+    expect(raw).toMatch(/Max-Age=\d+/);
+    expect(raw).toContain('Path=/');
+
+    // Session fixation: a second login gives a different token.
+    const login2 = await formLogin(env, 'joshua', 'joshua-pass-1');
+    const token1 = cookieFrom(login, 'mg_session');
+    const token2 = cookieFrom(login2, 'mg_session');
+    expect(token1).toBeTruthy();
+    expect(token2).toBeTruthy();
+    expect(token1).not.toBe(token2);
+    // The old token is not turned into the new one; both are valid only with the right signature.
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${token2}` } })).status).toBe(200);
+  });
+
+  it('does not accept a tampered session cookie and rejects it after the secret changes', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const bad = admin.slice(0, -1) + (admin.endsWith('a') ? 'b' : 'a');
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${bad}` } })).status).toBe(401);
+    const env2 = { ...env, SESSION_SECRET: 'another-session-secret-long-enough' };
+    expect((await call(env2, '/api/state', { headers: { cookie: `mg_session=${admin}` } })).status).toBe(401);
+  });
+
+  it('sends security headers, including HSTS and Permissions-Policy on HTTPS', async () => {
+    const env = makeEnv();
+    const res = await call(env, '/login');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(res.headers.get('strict-transport-security')).toContain('max-age=31536000');
+    expect(res.headers.get('permissions-policy')).toContain('geolocation=()');
+
+    // On plain http (local tests) HSTS is not sent.
+    const plain = await app.fetch(new Request('http://localhost/login'), env, {} as ExecutionContext);
+    expect(plain.headers.get('strict-transport-security')).toBeNull();
+  });
+
+  it('refuses a login or logout form post from another site', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    await makeUser(env, admin);
+
+    const cross = await call(env, '/auth/login', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'https://evil.example',
+        'cf-connecting-ip': '203.0.113.20',
+      },
+      body: new URLSearchParams({ username: 'joshua', password: 'joshua-pass-1' }).toString(),
+    });
+    expect(cross.status).toBe(403);
+    expect(cookieFrom(cross, 'mg_session')).toBeNull();
+
+    const same = await call(env, '/auth/login', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: BASE,
+        'cf-connecting-ip': '203.0.113.21',
+      },
+      body: new URLSearchParams({ username: 'joshua', password: 'joshua-pass-1' }).toString(),
+    });
+    expect(same.status).toBe(303);
+    expect(cookieFrom(same, 'mg_session')).toBeTruthy();
+
+    const logout = await call(env, '/logout', {
+      method: 'POST',
+      headers: { origin: 'https://evil.example', cookie: `mg_session=${admin}` },
+    });
+    expect(logout.status).toBe(403);
+  });
+
+  it('cookie-authenticated help chat needs the CSRF header', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const noHeader = await jsonReq(env, '/api/help', { question: 'What do the labels mean?' }, { cookie: `mg_session=${admin}` });
+    expect(noHeader.status).toBe(403);
+    const withHeader = await jsonReq(
+      env,
+      '/api/help',
+      { question: 'What do the labels mean?' },
+      { cookie: `mg_session=${admin}`, 'x-myguard': 'web' },
+    );
+    expect(withHeader.status).toBe(200);
+  });
+
+  it('rejects a scan upload that is too large', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const { key } = await makeMainKey(env, admin);
+    const huge = JSON.stringify(scanBody([appPayload()])).slice(0, -1) + `,"pad":"${'x'.repeat(2_100_000)}"}`;
+    const res = await call(env, '/api/scan', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-device-key': key },
+      body: huge,
+    });
+    expect(res.status).toBe(413);
+    expect(((await res.json()) as any).error).toContain('too large');
+  });
+
+  it('rate limits by username across different IP addresses', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    await makeUser(env, admin);
+    for (let i = 0; i < 10; i++) {
+      const res = await formLogin(env, 'joshua', 'wrong-password', `198.51.100.${i + 20}`);
+      expect(res.headers.get('location')).toBe('/login?e=bad');
+    }
+    const blocked = await formLogin(env, 'joshua', 'joshua-pass-1', '198.51.100.99');
+    expect(blocked.headers.get('location')).toBe('/login?e=rate');
+    expect(cookieFrom(blocked, 'mg_session')).toBeNull();
+    // Another username from those IPs still works once the admin exists.
+    await makeUser(env, admin, 'maria', 'maria-pass-1');
+    const ok = await formLogin(env, 'maria', 'maria-pass-1', '198.51.100.99');
+    expect(ok.headers.get('location')).toBe('/app');
+  });
+
+  it('never writes passwords or session tokens to the log', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    await makeUser(env, admin, 'joshua', 'joshua-pass-1');
+    const calls: string[] = [];
+    const origLog = console.log;
+    const origErr = console.error;
+    console.log = (...a: unknown[]) => { calls.push(a.map(String).join(' ')); };
+    console.error = (...a: unknown[]) => { calls.push(a.map(String).join(' ')); };
+    try {
+      await formLogin(env, 'joshua', 'wrong-Secret-Pass-987', '203.0.113.77');
+      await call(env, '/api/scan', { method: 'POST', headers: { 'x-device-key': 'device-key-secret-1234567890' }, body: '{}' });
+      await jsonReq(env, '/api/pair', { code: 'AAAA-BBBB' }, { 'cf-connecting-ip': '203.0.113.78' });
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+    }
+    const text = calls.join('\n');
+    expect(text).not.toContain('wrong-Secret-Pass-987');
+    expect(text).not.toContain('device-key-secret-1234567890');
+    expect(text).not.toContain(admin);
   });
 });
