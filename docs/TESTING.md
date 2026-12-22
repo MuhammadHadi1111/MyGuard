@@ -57,7 +57,7 @@ Do the steps in order. Each milestone says what you should see. If something is 
 3. Turn off exact alarms and scan. **You should see:** "Exact alarms are not allowed. Scans can be late."
 4. Turn battery optimization on for MyGuard and scan. **You should see:** "Battery optimization is on for MyGuard. Android may stop scans."
 5. Leave a phone off the internet for more than 30 minutes. **You should see:** "The app has not checked in for N min." After 24 hours: "The phone has been offline for N h."
-6. If the app version is older than 1.1: "The app is version … The newest version is 1.1."
+6. If the app version is older than 1.2: "The app is version … The newest version is 1.2."
 7. **You should see** the note at the bottom: MyGuard can only report what each phone tells it about itself; it cannot see files or damage on another phone.
 
 ## G. Many devices
@@ -122,13 +122,22 @@ npx tsc --noEmit
 npx vitest run
 ```
 
-Android build (or the **Build Android APK** workflow, then download **MyGuard-debug-apk**):
+Android build (or the **Build Android APK** workflow, then install from the release link or download **MyGuard-debug-apk**):
 
 ```bash
 cd android
 gradle assembleDebug
 gradle lintDebug
 ```
+
+## O. Release and update (round 2)
+
+1. Phone browser: open https://github.com/MuhammadHadi1111/MyGuard/releases/latest. **You should see:** the release page "MyGuard APK" with one asset, `MyGuard-1.2.apk`, and the note "MyGuard APK".
+2. Tap the APK. **You should see:** the download starts, then Android offers to install it (allow "Install unknown apps" for the browser).
+3. Install. **You should see:** MyGuard opens. Dashboard and Settings show "MyGuard version: 1.2"; Device checks shows "MyGuard version: 1.2".
+4. Scan. **You should see** on the website Devices tab: MyGuard version 1.2 and no "update available" problem.
+5. Install a newer APK over the old one (when a 1.3 is published). **You should see:** "Update" instead of "Install", and after it opens: the same PIN works, the server URL is still there, and History still shows the old scans.
+6. On the website, sign in and do an admin action: **You should see:** it still works (the page sends the `x-myguard: web` header). The Help chat on the website works too.
 
 ## What is NOT tested on a real phone
 
@@ -137,6 +146,8 @@ gradle lintDebug
 - The VPN filter with real apps: that the picked apps get no internet and the others still work, and what happens with another VPN app on.
 - The WebView sign-in cookie behavior with the site.
 - CodeQL / Dependabot / ZAP runs on GitHub (the build machine cannot run them).
+- The one-tap release download and install on the phone browser, and a real update from an older install over the new signed APK (the APK was built and its signature checked, but not installed on a phone).
+- The release workflow itself (created on GitHub; the run result is checked after the push).
 - The Cloudflare Workers + D1 deploy with your real account.
 
 If one of these fails, tell me the milestone letter, what you saw, and the exact message.
