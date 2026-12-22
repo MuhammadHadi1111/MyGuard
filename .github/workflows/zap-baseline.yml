@@ -51,7 +51,7 @@ jobs:
 
       - name: ZAP baseline scan
         if: steps.check.outputs.run == 'true' && steps.reach.outputs.run == 'true'
-        uses: zaproxy/action-baseline@v0.14.0
+        uses: zaproxy/action-baseline@v0.15.0
         continue-on-error: true
         with:
           target: ${{ inputs.target }}
