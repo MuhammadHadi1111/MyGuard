@@ -695,13 +695,6 @@ export async function loadState(env: Env, deviceId: number | null, now: number) 
     .bind(dayStart)
     .first<{ n: number }>();
 
-  const hiddenPkgs = deviceId
-    ? await db
-        .prepare('SELECT package FROM apps WHERE device_id = ? AND hidden = 1 AND removed = 0 ORDER BY package')
-        .bind(deviceId)
-        .all<{ package: string }>()
-    : { results: [] };
-
   return {
     version,
     now,
@@ -737,7 +730,6 @@ export async function loadState(env: Env, deviceId: number | null, now: number) 
     counts: verdicts.counts,
     apps: verdicts.apps,
     hiddenCount: verdicts.hiddenCount,
-    hiddenPackages: (hiddenPkgs.results ?? []).map((r) => r.package),
     history,
     latestChanges: changes,
   };
