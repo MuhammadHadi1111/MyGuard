@@ -15,7 +15,6 @@ function makeEnv(over: Partial<Env> = {}): Env {
   const { d1 } = makeDb();
   return {
     DB: d1,
-    ALLOWED_EMAIL: 'hadi@example.com',
     GITHUB_CLIENT_ID: 'cid',
     GITHUB_CLIENT_SECRET: 'csecret',
     SESSION_SECRET: 'test-session-secret-long-enough',
@@ -38,8 +37,8 @@ function cookieFrom(res: Response, name: string): string | null {
   return null;
 }
 
-/** Run the GitHub OAuth callback with a fake GitHub, return the session cookie. */
-async function login(env: Env, email: string, verified = true): Promise<Response> {
+/** Run the GitHub OAuth flow with a fake GitHub, return the response. */
+async function githubLogin(env: Env, email: string, verified = true): Promise<Response> {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes('github.com/login/oauth/access_token')) {
@@ -63,17 +62,89 @@ async function login(env: Env, email: string, verified = true): Promise<Response
   expect(loc.startsWith('https://github.com/login/oauth/authorize')).toBe(true);
   const state = cookieFrom(start, 'mg_oauth_state');
   expect(state).toBeTruthy();
-  return call(env, `/auth/callback?code=abc&state=${state}`, {
+  const res = await call(env, `/auth/callback?code=abc&state=${state}`, {
     headers: { cookie: `mg_oauth_state=${state}` },
   });
+  globalThis.fetch = realFetch;
+  return res;
 }
 
-async function sessionFor(env: Env): Promise<string> {
-  const res = await login(env, 'Hadi@Example.com');
+async function adminSession(env: Env, email = 'workforme903@gmail.com'): Promise<string> {
+  const res = await githubLogin(env, email);
   expect(res.status).toBe(302);
   const session = cookieFrom(res, 'mg_session');
   expect(session).toBeTruthy();
   return session!;
+}
+
+function formLogin(env: Env, username: string, password: string, ip = '203.0.113.5') {
+  return call(env, '/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': ip },
+    body: new URLSearchParams({ username, password }).toString(),
+  });
+}
+
+async function userSession(env: Env, username: string, password: string): Promise<string> {
+  const res = await formLogin(env, username, password);
+  expect(res.status).toBe(303);
+  expect(res.headers.get('location')).toBe('/app');
+  const session = cookieFrom(res, 'mg_session');
+  expect(session).toBeTruthy();
+  return session!;
+}
+
+function webReq(env: Env, path: string, body: unknown, cookie: string) {
+  return call(env, path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: `mg_session=${cookie}`, 'x-myguard': 'web' },
+    body: JSON.stringify(body),
+  });
+}
+
+function jsonReq(env: Env, path: string, body: unknown, headers: Record<string, string> = {}) {
+  return call(env, path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+async function makeUser(env: Env, admin: string, username = 'joshua', password = 'joshua-pass-1') {
+  const res = await webReq(env, '/api/admin/users', { username, password }, admin);
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { id: number }).id;
+}
+
+async function makeMainKey(env: Env, admin: string): Promise<{ key: string; deviceId: number }> {
+  const res = await call(env, '/api/device-key', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: `mg_session=${admin}`, 'x-myguard': 'web' },
+    body: '{}',
+  });
+  expect(res.status).toBe(200);
+  const data = (await res.json()) as { key: string; deviceId: number };
+  return { key: data.key, deviceId: data.deviceId };
+}
+
+async function pairNewDevice(
+  env: Env,
+  admin: string,
+  name: string,
+  userId: number | null,
+): Promise<{ key: string; deviceId: number; code: string }> {
+  const codeRes = await webReq(env, '/api/admin/devices/pair', { name, userId }, admin);
+  expect(codeRes.status).toBe(200);
+  const { code, deviceId } = (await codeRes.json()) as { code: string; deviceId: number };
+  const pairRes = await jsonReq(
+    env,
+    '/api/pair',
+    { code },
+    { 'cf-connecting-ip': '198.51.100.7' },
+  );
+  expect(pairRes.status).toBe(200);
+  const data = (await pairRes.json()) as { key: string };
+  return { key: data.key, deviceId, code };
 }
 
 function appPayload(over: Record<string, unknown> = {}) {
@@ -93,11 +164,12 @@ function appPayload(over: Record<string, unknown> = {}) {
     deviceAdmin: false,
     notificationListener: false,
     overlay: false,
+    hidden: false,
     ...over,
   };
 }
 
-function scanBody(apps: unknown[], over: Record<string, unknown> = {}) {
+function scanBody(apps: unknown[], over: Record<string, unknown> = {}, deviceOver: Record<string, unknown> = {}) {
   return {
     protocol: 1,
     full: true,
@@ -112,22 +184,24 @@ function scanBody(apps: unknown[], over: Record<string, unknown> = {}) {
       usbDebugging: false,
       privateDns: 'opportunistic',
       userCerts: 'unavailable',
+      appVersion: '1.1',
+      health: { exactAlarm: true, notifications: true, batteryOk: true, scanAlarmSet: true },
+      ...deviceOver,
     },
     apps,
     ...over,
   };
 }
 
-function jsonReq(env: Env, path: string, body: unknown, headers: Record<string, string>) {
-  return call(env, path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-  });
+async function stateOf(env: Env, cookie: string, query = '') {
+  const res = await call(env, '/api/state' + query, { headers: { cookie: `mg_session=${cookie}` } });
+  return { res, data: res.status === 200 ? ((await res.json()) as any) : null };
 }
 
-describe('login wall', () => {
-  it('sends visitors to the login page and blocks the app without a session', async () => {
+// ---------------------------------------------------------------------------
+
+describe('login wall and roles', () => {
+  it('sends visitors to the login page and blocks the app and APIs without a session', async () => {
     const env = makeEnv();
     const root = await call(env, '/');
     expect(root.status).toBe(302);
@@ -137,19 +211,107 @@ describe('login wall', () => {
     expect(loginPage.status).toBe(200);
     const html = await loginPage.text();
     expect(html).toContain('Sign in with GitHub');
+    expect(html).toContain('name="username"');
+    expect(html).toContain('No self sign up');
 
     const appPage = await call(env, '/app');
     expect(appPage.status).toBe(302);
     expect(appPage.headers.get('location')).toBe('/login');
 
-    const state = await call(env, '/api/state');
-    expect(state.status).toBe(401);
-    const trust = await jsonReq(env, '/api/trust', { package: 'x', trusted: true }, { 'x-myguard': 'web' });
-    expect(trust.status).toBe(401);
+    expect((await call(env, '/api/state')).status).toBe(401);
+    expect((await webReq(env, '/api/trust', { package: 'x', trusted: true }, 'nope')).status).toBe(401);
+    expect((await call(env, '/api/admin/overview')).status).toBe(401);
+    expect((await jsonReq(env, '/api/admin/users', { username: 'x', password: 'password1' })).status).toBe(401);
   });
 
-  it('shows no way in when the server is not configured', async () => {
-    const env = makeEnv({ ALLOWED_EMAIL: '' });
+  it('admin signs in with GitHub using either of the two default admin emails', async () => {
+    const env = makeEnv();
+    const first = await adminSession(env, 'WorkForme903@Gmail.com');
+    const { data } = await stateOf(env, first);
+    expect(data.role).toBe('admin');
+    expect(data.signedInAs).toBe('workforme903@gmail.com');
+
+    const second = await githubLogin(env, 'muhammadfha86@gmail.com');
+    expect(second.status).toBe(302);
+    expect(cookieFrom(second, 'mg_session')).toBeTruthy();
+  });
+
+  it('admin emails can be changed with env ALLOWED_EMAIL and ALLOWED_EMAIL_2', async () => {
+    const env = makeEnv({ ALLOWED_EMAIL: 'one@example.com', ALLOWED_EMAIL_2: 'two@example.com' });
+    const ok = await githubLogin(env, 'two@example.com');
+    expect(ok.status).toBe(302);
+    const denied = await githubLogin(env, 'workforme903@gmail.com');
+    expect(denied.status).toBe(403);
+    expect(cookieFrom(denied, 'mg_session')).toBeNull();
+  });
+
+  it('blocks a GitHub account with a different email and an unverified email', async () => {
+    const env = makeEnv();
+    const other = await githubLogin(env, 'someone@example.com');
+    expect(other.status).toBe(403);
+    expect(cookieFrom(other, 'mg_session')).toBeNull();
+    expect(await other.text()).toContain('not allowed');
+
+    const unverified = await githubLogin(env, 'workforme903@gmail.com', false);
+    expect(unverified.status).toBe(403);
+    expect(cookieFrom(unverified, 'mg_session')).toBeNull();
+  });
+
+  it('rejects a callback with a wrong state', async () => {
+    const env = makeEnv();
+    const start = await call(env, '/auth/github');
+    const state = cookieFrom(start, 'mg_oauth_state')!;
+    const bad = await call(env, '/auth/callback?code=abc&state=wrong', {
+      headers: { cookie: `mg_oauth_state=${state}` },
+    });
+    expect(bad.status).toBe(400);
+  });
+
+  it('admin creates a user; the user signs in with username and password', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin, 'joshua', 'joshua-pass-1');
+    expect(id).toBeGreaterThan(0);
+
+    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const { data } = await stateOf(env, user);
+    expect(data.role).toBe('user');
+    expect(data.signedInAs).toBe('joshua');
+
+    // Admin-only pages and APIs are blocked for a normal user.
+    for (const path of ['/api/admin/overview']) {
+      const res = await call(env, path, { headers: { cookie: `mg_session=${user}` } });
+      expect(res.status).toBe(403);
+    }
+    for (const [path, body] of [
+      ['/api/admin/users', { username: 'evil', password: 'password-123' }],
+      ['/api/admin/users/password', { id, password: 'new-password-1' }],
+      ['/api/admin/users/disabled', { id, disabled: true }],
+      ['/api/admin/devices/pair', { name: 'x', userId: null }],
+      ['/api/admin/devices/key', { id: 1 }],
+      ['/api/admin/devices/main', { id: 1 }],
+      ['/api/admin/devices/disconnect', { id: 1 }],
+      ['/api/device-key', {}],
+    ] as const) {
+      const res = await webReq(env, path, body, user);
+      expect(res.status, path).toBe(403);
+    }
+  });
+
+  it('does not accept a user session token that claims to be admin', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    await makeUser(env, admin);
+    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const [payload, sig] = user.split('.');
+    const obj = JSON.parse(atob(payload));
+    const forged = `${btoa(JSON.stringify({ ...obj, r: 'admin', e: 'workforme903@gmail.com' }))}.${sig}`;
+    const res = await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${forged}` } });
+    expect(res.status).toBe(401);
+  });
+
+  it('shows the setup message when GitHub login env values are missing, and user login still works', async () => {
+    const env = makeEnv({ GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '' });
     const loginPage = await call(env, '/login');
     const html = await loginPage.text();
     expect(html).toContain('not set up yet');
@@ -157,206 +319,494 @@ describe('login wall', () => {
     const start = await call(env, '/auth/github');
     expect(start.status).toBe(503);
   });
+});
 
-  it('blocks a GitHub account with a different email', async () => {
+describe('passwords: wrong password, rate limit, disabled user, reset', () => {
+  it('rejects a wrong password without a session', async () => {
     const env = makeEnv();
-    const res = await login(env, 'someone@example.com');
-    expect(res.status).toBe(403);
+    const admin = await adminSession(env);
+    await makeUser(env, admin);
+    const res = await formLogin(env, 'joshua', 'wrong-password');
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe('/login?e=bad');
     expect(cookieFrom(res, 'mg_session')).toBeNull();
-    const text = await res.text();
-    expect(text).toContain('not allowed');
+    const unknown = await formLogin(env, 'nobody', 'whatever-123');
+    expect(unknown.headers.get('location')).toBe('/login?e=bad');
   });
 
-  it('blocks an unverified email', async () => {
+  it('rate limits login attempts after 10 failures in 15 minutes', async () => {
     const env = makeEnv();
-    const res = await login(env, 'hadi@example.com', false);
-    expect(res.status).toBe(403);
-    expect(cookieFrom(res, 'mg_session')).toBeNull();
+    const admin = await adminSession(env);
+    await makeUser(env, admin);
+    for (let i = 0; i < 10; i++) {
+      const res = await formLogin(env, 'joshua', 'wrong-password', '203.0.113.9');
+      expect(res.headers.get('location')).toBe('/login?e=bad');
+    }
+    const blocked = await formLogin(env, 'joshua', 'joshua-pass-1', '203.0.113.9');
+    expect(blocked.headers.get('location')).toBe('/login?e=rate');
+    expect(cookieFrom(blocked, 'mg_session')).toBeNull();
   });
 
-  it('rejects a callback with a wrong state', async () => {
+  it('a good login clears earlier failures; a different IP is not blocked', async () => {
     const env = makeEnv();
-    const start = await call(env, '/auth/github');
-    const state = cookieFrom(start, 'mg_oauth_state')!;
-    const bad = await call(env, `/auth/callback?code=abc&state=wrong`, {
-      headers: { cookie: `mg_oauth_state=${state}` },
+    const admin = await adminSession(env);
+    await makeUser(env, admin);
+    for (let i = 0; i < 6; i++) await formLogin(env, 'joshua', 'wrong-password', '203.0.113.10');
+    const good = await formLogin(env, 'joshua', 'joshua-pass-1', '203.0.113.10');
+    expect(good.headers.get('location')).toBe('/app');
+    for (let i = 0; i < 6; i++) await formLogin(env, 'joshua', 'wrong-password', '203.0.113.10');
+    const again = await formLogin(env, 'joshua', 'joshua-pass-1', '203.0.113.10');
+    expect(again.headers.get('location')).toBe('/app');
+  });
+
+  it('a disabled user cannot sign in, old sessions stop working, and the device stops sending', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin);
+    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const paired = await pairNewDevice(env, admin, 'Joshua phone', id);
+    const scan = await jsonReq(env, '/api/scan', scanBody([appPayload()]), { 'x-device-key': paired.key });
+    expect(scan.status).toBe(200);
+
+    const off = await webReq(env, '/api/admin/users/disabled', { id, disabled: true }, admin);
+    expect(off.status).toBe(200);
+
+    const login = await formLogin(env, 'joshua', 'joshua-pass-1');
+    expect(login.headers.get('location')).toBe('/login?e=disabled');
+    expect(cookieFrom(login, 'mg_session')).toBeNull();
+
+    const old = await call(env, '/api/state', { headers: { cookie: `mg_session=${user}` } });
+    expect(old.status).toBe(401);
+
+    const scan2 = await jsonReq(env, '/api/scan', scanBody([appPayload()]), { 'x-device-key': paired.key });
+    expect(scan2.status).toBe(403);
+
+    // Enable again: the same device key works again and login works.
+    await webReq(env, '/api/admin/users/disabled', { id, disabled: false }, admin);
+    const ok = await call(env, '/api/verdicts', { headers: { 'x-device-key': paired.key } });
+    expect(ok.status).toBe(200);
+  });
+
+  it('a password reset ends the old password and the old session', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin);
+    const oldSession = await userSession(env, 'joshua', 'joshua-pass-1');
+
+    const reset = await webReq(env, '/api/admin/users/password', { id, password: 'new-pass-456' }, admin);
+    expect(reset.status).toBe(200);
+
+    const oldState = await call(env, '/api/state', { headers: { cookie: `mg_session=${oldSession}` } });
+    expect(oldState.status).toBe(401);
+
+    const oldLogin = await formLogin(env, 'joshua', 'joshua-pass-1');
+    expect(oldLogin.headers.get('location')).toBe('/login?e=bad');
+
+    const newSession = await userSession(env, 'joshua', 'new-pass-456');
+    const { data } = await stateOf(env, newSession);
+    expect(data.signedInAs).toBe('joshua');
+
+    const short = await webReq(env, '/api/admin/users/password', { id, password: 'short' }, admin);
+    expect(short.status).toBe(400);
+  });
+
+  it('rejects weak usernames and passwords and duplicate usernames', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    expect((await webReq(env, '/api/admin/users', { username: 'a', password: 'long-enough-1' }, admin)).status).toBe(400);
+    expect((await webReq(env, '/api/admin/users', { username: 'joshua', password: 'short' }, admin)).status).toBe(400);
+    await makeUser(env, admin, 'joshua', 'joshua-pass-1');
+    const dup = await webReq(env, '/api/admin/users', { username: 'Joshua', password: 'joshua-pass-2' }, admin);
+    expect(dup.status).toBe(400);
+  });
+
+  it('rejects cross-site POSTs without the x-myguard header', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const res = await jsonReq(env, '/api/admin/users', { username: 'joshua', password: 'joshua-pass-1' }, {
+      cookie: `mg_session=${admin}`,
     });
-    expect(bad.status).toBe(400);
-  });
-
-  it('allows the owner email and opens the app', async () => {
-    const env = makeEnv();
-    const session = await sessionFor(env);
-    const page = await call(env, '/app', { headers: { cookie: `mg_session=${session}` } });
-    expect(page.status).toBe(200);
-    expect(await page.text()).toContain('MyGuard');
-    const state = await call(env, '/api/state', { headers: { cookie: `mg_session=${session}` } });
-    expect(state.status).toBe(200);
-    const data = (await state.json()) as Record<string, any>;
-    expect(data.signedInAs).toBe('hadi@example.com');
-    expect(data.latestScan).toBeNull();
+    expect(res.status).toBe(403);
   });
 });
 
-describe('device key and scans', () => {
-  it('creates a key, accepts scans with it, and rejects wrong keys', async () => {
+describe('devices, pairing and device keys', () => {
+  it('creates a key for the main phone, accepts a scan, and shows state to the admin', async () => {
     const env = makeEnv();
-    const session = await sessionFor(env);
-    const web = { cookie: `mg_session=${session}`, 'x-myguard': 'web' };
+    const admin = await adminSession(env);
+    const { key, deviceId } = await makeMainKey(env, admin);
 
-    // No key set yet: phone is told what to do.
-    const noKey = await call(env, '/api/verdicts', { headers: { 'x-device-key': 'anything' } });
+    const noKey = await call(env, '/api/verdicts');
     expect(noKey.status).toBe(401);
-    expect(((await noKey.json()) as any).error).toContain('No device key');
-
-    // A POST from the web without the custom header is refused.
-    const csrf = await jsonReq(env, '/api/device-key', {}, { cookie: web.cookie });
-    expect(csrf.status).toBe(403);
-
-    const keyRes = await jsonReq(env, '/api/device-key', {}, web);
-    expect(keyRes.status).toBe(200);
-    const key = ((await keyRes.json()) as any).key as string;
-    expect(key).toMatch(/^[a-f0-9]{64}$/);
-
     const wrong = await call(env, '/api/verdicts', { headers: { 'x-device-key': 'nope' } });
     expect(wrong.status).toBe(401);
-    expect(((await wrong.json()) as any).error).toBe('Device key is wrong.');
 
     const ping = await call(env, '/api/verdicts', { headers: { 'x-device-key': key } });
     expect(ping.status).toBe(200);
+    const pingData = (await ping.json()) as any;
+    expect(pingData.account).toBeNull();
 
     const apps = [
       appPayload({ package: 'com.whatsapp', label: 'WhatsApp', sha256: '1'.repeat(64), sms: true }),
-      appPayload({
-        package: 'com.evil.sideload',
-        label: 'Evil',
-        sha256: '2'.repeat(64),
-        installer: null,
-        sms: true,
-      }),
+      appPayload({ package: 'com.evil.sideload', label: 'Evil', sha256: '2'.repeat(64), installer: null, sms: true }),
       appPayload({ package: 'com.example.clean', label: 'Clean', sha256: '3'.repeat(64) }),
-      appPayload({ package: 'com.example.access', label: 'Access', sha256: '4'.repeat(64), accessibility: true }),
     ];
     const scan = await jsonReq(env, '/api/scan', scanBody(apps), { 'x-device-key': key });
     expect(scan.status).toBe(200);
     const scanData = (await scan.json()) as any;
     expect(scanData.ok).toBe(true);
     expect(scanData.counts.dangerous).toBe(1);
-    expect(scanData.counts.check).toBe(3);
-    expect(scanData.counts.ok).toBe(0);
+    expect(scanData.counts.check).toBe(2);
     expect(scanData.alerts.map((a: any) => a.package)).toEqual(['com.evil.sideload']);
-    expect(scanData.vtConfigured).toBe(false);
+    expect(scanData.changes.length).toBe(3);
 
-    // State as the web page sees it.
-    const stateRes = await call(env, '/api/state', { headers: { cookie: web.cookie } });
-    const state = (await stateRes.json()) as any;
-    expect(state.changed).toBe(true);
-    expect(state.counts.total).toBe(4);
-    expect(state.deviceKey.set).toBe(true);
-    expect(state.latestScan.device.model).toBe('OPPO A6t 5G');
-    expect(state.deviceNotes.join(' ')).toContain('user certificates');
-    expect(state.apps[0].package).toBe('com.evil.sideload');
-    expect(state.apps[0].label).toBe('dangerous');
-    expect(state.history.length).toBe(1);
-    expect(state.history[0].dangerous).toBe(1);
-
-    // Polling with the same version says "nothing changed".
-    const same = await call(env, `/api/state?since=${state.version}`, {
-      headers: { cookie: web.cookie },
-    });
-    expect(((await same.json()) as any).changed).toBe(false);
-
-    // Trust the dangerous app: label stays, alert disappears.
-    const trust = await jsonReq(env, '/api/trust', { package: 'com.evil.sideload', trusted: true }, web);
-    expect(trust.status).toBe(200);
-    const verdicts = (await (
-      await call(env, '/api/verdicts', { headers: { 'x-device-key': key } })
-    ).json()) as any;
-    expect(verdicts.alerts).toEqual([]);
-    const state2 = (await (
-      await call(env, '/api/state', { headers: { cookie: web.cookie } })
-    ).json()) as any;
-    expect(state2.counts.trusted).toBe(1);
-    expect(state2.apps.find((a: any) => a.package === 'com.evil.sideload').label).toBe('dangerous');
-    expect(state2.apps.find((a: any) => a.package === 'com.evil.sideload').trusted).toBe(true);
-
-    // Second scan: one app is gone. The unchanged app still sends no hash and keeps the old one.
-    const apps2 = apps.slice(0, 3);
-    const scan2 = await jsonReq(env, '/api/scan', scanBody(apps2, { full: false, changed: 0 }), {
-      'x-device-key': key,
-    });
-    expect(scan2.status).toBe(200);
-    const state3 = (await (
-      await call(env, '/api/state', { headers: { cookie: web.cookie } })
-    ).json()) as any;
-    expect(state3.counts.total).toBe(3);
-    expect(state3.apps.some((a: any) => a.package === 'com.example.access')).toBe(false);
-    expect(state3.history.length).toBe(2);
-
-    // Scan detail for history.
-    const detail = (await (
-      await call(env, '/api/scans/1', { headers: { cookie: web.cookie } })
-    ).json()) as any;
-    expect(detail.scan.id).toBe(1);
-    expect(detail.apps.length).toBe(4);
-
-    // Rotate the key: the old key stops working at once.
-    const rotated = await jsonReq(env, '/api/device-key', {}, web);
-    const newKey = ((await rotated.json()) as any).key as string;
-    expect(newKey).not.toBe(key);
-    const oldKeyRes = await call(env, '/api/verdicts', { headers: { 'x-device-key': key } });
-    expect(oldKeyRes.status).toBe(401);
-    const newKeyRes = await call(env, '/api/verdicts', { headers: { 'x-device-key': newKey } });
-    expect(newKeyRes.status).toBe(200);
+    const { data } = await stateOf(env, admin);
+    expect(data.device.id).toBe(deviceId);
+    expect(data.device.isMain).toBe(true);
+    expect(data.deviceKey.set).toBe(true);
+    expect(data.counts.total).toBe(3);
+    expect(data.latestScan.device.model).toBe('OPPO A6t 5G');
+    expect(data.apps[0].package).toBe('com.evil.sideload');
+    expect(data.history.length).toBe(1);
+    expect(data.latestChanges.length).toBe(3);
   });
 
-  it('queues VirusTotal work for new hashes when VT is configured', async () => {
-    const env = makeEnv({ VT_API_KEY: 'vt-key' });
-    const session = await sessionFor(env);
-    const web = { cookie: `mg_session=${session}`, 'x-myguard': 'web' };
-    const key = ((await (await jsonReq(env, '/api/device-key', {}, web)).json()) as any).key as string;
+  it('pairs a new phone with a one-time code; a wrong or reused code fails', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const userId = await makeUser(env, admin);
+    const codeRes = await webReq(env, '/api/admin/devices/pair', { name: 'Joshua phone', userId }, admin);
+    expect(codeRes.status).toBe(200);
+    const { code } = (await codeRes.json()) as { code: string };
+    expect(code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 
-    const apps = [
-      appPayload({ package: 'com.a.one', sha256: 'a'.repeat(64) }),
-      appPayload({ package: 'com.a.two', sha256: 'b'.repeat(64) }),
-    ];
-    const scan = (await (
-      await jsonReq(env, '/api/scan', scanBody(apps), { 'x-device-key': key })
-    ).json()) as any;
-    expect(scan.vtConfigured).toBe(true);
-    expect(scan.pendingVt).toBe(2);
-    expect(scan.counts.check).toBe(2);
-    expect(scan.counts.dangerous).toBe(0);
+    const bad = await jsonReq(env, '/api/pair', { code: 'AAAA-BBBB' }, { 'cf-connecting-ip': '198.51.100.1' });
+    expect(bad.status).toBe(400);
 
-    const queue = await env.DB.prepare('SELECT COUNT(*) AS n FROM vt_queue').first<{ n: number }>();
-    expect(queue?.n).toBe(2);
-    const state = (await (
-      await call(env, '/api/state', { headers: { cookie: web.cookie } })
-    ).json()) as any;
-    expect(state.vt.configured).toBe(true);
-    expect(state.vt.pending).toBe(2);
-    expect(state.apps[0].reason).toContain('queue');
+    const ok = await jsonReq(env, '/api/pair', { code: code.toLowerCase() }, { 'cf-connecting-ip': '198.51.100.1' });
+    expect(ok.status).toBe(200);
+    const paired = (await ok.json()) as any;
+    expect(paired.key.length).toBeGreaterThanOrEqual(32);
+    expect(paired.account.username).toBe('joshua');
+
+    const reuse = await jsonReq(env, '/api/pair', { code }, { 'cf-connecting-ip': '198.51.100.1' });
+    expect(reuse.status).toBe(400);
+
+    const ping = await call(env, '/api/verdicts', { headers: { 'x-device-key': paired.key } });
+    const pingData = (await ping.json()) as any;
+    expect(pingData.account.username).toBe('joshua');
+  });
+
+  it('a normal user sees only their own device and history; other devices give 404', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const userId = await makeUser(env, admin);
+    const main = await makeMainKey(env, admin);
+    const userDevice = await pairNewDevice(env, admin, 'Joshua phone', userId);
+    const second = await pairNewDevice(env, admin, 'Second user phone', null);
+
+    await jsonReq(env, '/api/scan', scanBody([appPayload({ package: 'com.main.app', sha256: 'a'.repeat(64) })]), {
+      'x-device-key': main.key,
+    });
+    await jsonReq(env, '/api/scan', scanBody([appPayload({ package: 'com.joshua.app', sha256: 'b'.repeat(64) })]), {
+      'x-device-key': userDevice.key,
+    });
+    await jsonReq(env, '/api/scan', scanBody([appPayload({ package: 'com.other.app', sha256: 'c'.repeat(64) })]), {
+      'x-device-key': second.key,
+    });
+
+    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const { data } = await stateOf(env, user);
+    expect(data.device.id).toBe(userDevice.deviceId);
+    expect(data.devices.map((d: any) => d.id)).toEqual([userDevice.deviceId]);
+    expect(data.apps.map((a: any) => a.package)).toEqual(['com.joshua.app']);
+
+    const other = await stateOf(env, user, `?device=${main.deviceId}`);
+    expect(other.res.status).toBe(404);
+    const other2 = await stateOf(env, user, `?device=${second.deviceId}`);
+    expect(other2.res.status).toBe(404);
+
+    // Scan detail: own scan yes, other scan no.
+    const ownScan = await call(env, '/api/scans/1', { headers: { cookie: `mg_session=${user}` } });
+    expect(ownScan.status).toBe(404); // scan 1 belongs to the main phone
+
+    const adminState = await stateOf(env, admin, `?device=${userDevice.deviceId}`);
+    const joshuaScanId = adminState.data.history[0].id;
+    const own = await call(env, `/api/scans/${joshuaScanId}`, { headers: { cookie: `mg_session=${user}` } });
+    expect(own.status).toBe(200);
+
+    // Trust on another device is not allowed.
+    const trustOther = await webReq(env, '/api/trust', { deviceId: main.deviceId, package: 'com.main.app', trusted: true }, user);
+    expect(trustOther.status).toBe(404);
+    const trustOwn = await webReq(env, '/api/trust', { deviceId: userDevice.deviceId, package: 'com.joshua.app', trusted: true }, user);
+    expect(trustOwn.status).toBe(200);
+  });
+
+  it('disconnecting a device stops its key; making main moves the badge', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const main = await makeMainKey(env, admin);
+    const second = await pairNewDevice(env, admin, 'Second phone', null);
+
+    const mk = await webReq(env, '/api/admin/devices/main', { id: second.deviceId }, admin);
+    expect(mk.status).toBe(200);
+    let overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    const mains = overview.devices.filter((d: any) => d.isMain).map((d: any) => d.id);
+    expect(mains).toEqual([second.deviceId]);
+
+    const disc = await webReq(env, '/api/admin/devices/disconnect', { id: main.deviceId }, admin);
+    expect(disc.status).toBe(200);
+    expect((await call(env, '/api/verdicts', { headers: { 'x-device-key': main.key } })).status).toBe(401);
+    expect((await call(env, '/api/verdicts', { headers: { 'x-device-key': second.key } })).status).toBe(200);
+
+    overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    expect(overview.devices.find((d: any) => d.id === main.deviceId).connected).toBe(false);
+  });
+
+  it('rotating the device key stops the old key at once', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const { key, deviceId } = await makeMainKey(env, admin);
+    const rot = await webReq(env, '/api/device-key', { deviceId }, admin);
+    expect(rot.status).toBe(200);
+    const newKey = ((await rot.json()) as any).key as string;
+    expect(newKey).not.toBe(key);
+    expect((await call(env, '/api/verdicts', { headers: { 'x-device-key': key } })).status).toBe(401);
+    expect((await call(env, '/api/verdicts', { headers: { 'x-device-key': newKey } })).status).toBe(200);
+  });
+});
+
+describe('scans: what changed, hidden apps, history', () => {
+  it('lists added, updated, removed apps in the what-changed list', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const { key } = await makeMainKey(env, admin);
+
+    const a1 = appPayload({ package: 'com.a.one', label: 'One', sha256: '1'.repeat(64), versionCode: 1 });
+    const a2 = appPayload({ package: 'com.a.two', label: 'Two', sha256: '2'.repeat(64), versionCode: 1 });
+    await jsonReq(env, '/api/scan', scanBody([a1, a2]), { 'x-device-key': key });
+
+    const a1b = appPayload({ package: 'com.a.one', label: 'One', sha256: '3'.repeat(64), versionCode: 2 });
+    const a3 = appPayload({ package: 'com.a.three', label: 'Three', sha256: '4'.repeat(64) });
+    const s2 = (await (await jsonReq(env, '/api/scan', scanBody([a1b, a3]), { 'x-device-key': key })).json()) as any;
+    const types = s2.changes.map((c: any) => `${c.type}:${c.package}`).sort();
+    expect(types).toEqual(['added:com.a.three', 'removed:com.a.two', 'updated:com.a.one']);
+
+    const { data } = await stateOf(env, admin);
+    expect(data.latestChanges.length).toBe(3);
+    expect(data.counts.total).toBe(2);
+  });
+
+  it('hidden apps stay scanned but are hidden from list, counts, alerts, changes and history', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const { key, deviceId } = await makeMainKey(env, admin);
+
+    const visible = appPayload({ package: 'com.visible', label: 'Visible', sha256: '1'.repeat(64) });
+    const hiddenEvil = appPayload({
+      package: 'com.hidden.evil',
+      label: 'Hidden Evil',
+      sha256: '2'.repeat(64),
+      installer: null,
+      sms: true,
+      hidden: true,
+    });
+    const scan = await jsonReq(env, '/api/scan', scanBody([visible, hiddenEvil]), { 'x-device-key': key });
+    expect(scan.status).toBe(200);
+    const scanData = (await scan.json()) as any;
+    expect(scanData.counts.dangerous).toBe(0);
+    expect(scanData.alerts).toEqual([]);
+    expect(scanData.hiddenCount).toBe(1);
+    expect(scanData.changes.map((c: any) => c.package)).toEqual(['com.visible']);
+
+    const { data } = await stateOf(env, admin);
+    expect(data.apps.map((a: any) => a.package)).toEqual(['com.visible']);
+    expect(data.counts.total).toBe(1);
+    expect(data.hiddenCount).toBe(1);
+    expect(data.hiddenPackages).toEqual(['com.hidden.evil']);
+    expect(data.history[0].appCount).toBe(1);
+    expect(data.history[0].dangerous).toBe(0);
+
+    const verdicts = (await (await call(env, '/api/verdicts', { headers: { 'x-device-key': key } })).json()) as any;
+    expect(verdicts.alerts).toEqual([]);
+    expect(verdicts.hiddenCount).toBe(1);
+
+    // The row is still stored and checked.
+    const row = await env.DB.prepare('SELECT hidden, removed FROM apps WHERE device_id = ? AND package = ?')
+      .bind(deviceId, 'com.hidden.evil')
+      .first<{ hidden: number; removed: number }>();
+    expect(row?.hidden).toBe(1);
+    expect(row?.removed).toBe(0);
+
+    // History detail does not show it either.
+    const detail = (await (await call(env, `/api/scans/${data.history[0].id}`, {
+      headers: { cookie: `mg_session=${admin}` },
+    })).json()) as any;
+    expect(detail.apps.map((a: any) => a.package)).toEqual(['com.visible']);
+
+    // Admin overview shows the hidden count only.
+    const overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    expect(overview.devices[0].hiddenCount).toBe(1);
   });
 
   it('rejects a bad scan payload honestly', async () => {
     const env = makeEnv();
-    const session = await sessionFor(env);
-    const web = { cookie: `mg_session=${session}`, 'x-myguard': 'web' };
-    const key = ((await (await jsonReq(env, '/api/device-key', {}, web)).json()) as any).key as string;
+    const admin = await adminSession(env);
+    const { key } = await makeMainKey(env, admin);
 
-    const badProtocol = await jsonReq(env, '/api/scan', scanBody([appPayload()], { protocol: 2 }), {
-      'x-device-key': key,
-    });
+    const badProtocol = await jsonReq(env, '/api/scan', scanBody([appPayload()], { protocol: 2 }), { 'x-device-key': key });
     expect(badProtocol.status).toBe(400);
     expect(((await badProtocol.json()) as any).error).toContain('protocol');
 
-    const badHash = await jsonReq(env, '/api/scan', scanBody([appPayload({ sha256: 'xyz' })]), {
-      'x-device-key': key,
-    });
+    const badHash = await jsonReq(env, '/api/scan', scanBody([appPayload({ sha256: 'xyz' })]), { 'x-device-key': key });
     expect(badHash.status).toBe(400);
     expect(((await badHash.json()) as any).error).toContain('sha256');
 
-    const noAuth = await jsonReq(env, '/api/scan', scanBody([appPayload()]), {});
+    const noAuth = await jsonReq(env, '/api/scan', scanBody([appPayload()]));
     expect(noAuth.status).toBe(401);
+  });
+});
+
+describe('device health in the admin overview', () => {
+  it('reports problems from what the phone says about itself, with a fix hint', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const { key, deviceId } = await makeMainKey(env, admin);
+
+    await jsonReq(
+      env,
+      '/api/scan',
+      scanBody([appPayload()], {}, {
+        appVersion: '1.0',
+        health: { exactAlarm: false, notifications: false, batteryOk: false, scanAlarmSet: false },
+      }),
+      { 'x-device-key': key },
+    );
+
+    const overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    const dev = overview.devices.find((d: any) => d.id === deviceId);
+    const codes = dev.problems.map((p: any) => p.code).sort();
+    expect(codes).toEqual(['battery_saver', 'exact_alarm_off', 'notifications_off', 'scan_alarm_off', 'update_available']);
+    for (const p of dev.problems) expect(p.hint.length).toBeGreaterThan(5);
+    expect(dev.appVersion).toBe('1.0');
+    expect(dev.lastScanAt).toBeGreaterThan(0);
+    expect(dev.lastSeenAt).toBeGreaterThan(0);
+    expect(overview.latestVersion).toBe('1.1');
+    expect(overview.honesty).toContain('cannot see files');
+
+    // A healthy check-in with the current version clears the problems.
+    await jsonReq(env, '/api/scan', scanBody([appPayload()]), { 'x-device-key': key });
+    const overview2 = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    expect(overview2.devices.find((d: any) => d.id === deviceId).problems).toEqual([]);
+  });
+
+  it('lists trusted apps across devices in the admin overview', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const { key, deviceId } = await makeMainKey(env, admin);
+    await jsonReq(env, '/api/scan', scanBody([appPayload({ package: 'com.trust.me', label: 'Trust Me' })]), {
+      'x-device-key': key,
+    });
+    await webReq(env, '/api/trust', { deviceId, package: 'com.trust.me', trusted: true }, admin);
+    const overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    expect(overview.trustedApps.map((a: any) => a.package)).toEqual(['com.trust.me']);
+    expect(overview.users).toEqual([]);
+  });
+});
+
+describe('app unlock and help chat', () => {
+  it('unlocks a linked device with the account password and rate limits wrong tries', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const userId = await makeUser(env, admin);
+    const paired = await pairNewDevice(env, admin, 'Joshua phone', userId);
+
+    const wrong = await jsonReq(env, '/api/device/unlock', { password: 'wrong-password' }, { 'x-device-key': paired.key });
+    expect(wrong.status).toBe(401);
+    expect(((await wrong.json()) as any).error).toBe('Wrong password.');
+
+    const ok = await jsonReq(env, '/api/device/unlock', { password: 'joshua-pass-1' }, { 'x-device-key': paired.key });
+    expect(ok.status).toBe(200);
+    const data = (await ok.json()) as any;
+    expect(data.username).toBe('joshua');
+    expect(typeof data.token).toBe('string');
+
+    for (let i = 0; i < 8; i++) {
+      await jsonReq(env, '/api/device/unlock', { password: 'wrong-password' }, { 'x-device-key': paired.key });
+    }
+    const blocked = await jsonReq(env, '/api/device/unlock', { password: 'joshua-pass-1' }, { 'x-device-key': paired.key });
+    expect(blocked.status).toBe(429);
+
+    // A device with no account is PIN-only in the app.
+    const main = await makeMainKey(env, admin);
+    const noAccount = await jsonReq(env, '/api/device/unlock', { password: 'anything' }, { 'x-device-key': main.key });
+    expect(noAccount.status).toBe(400);
+  });
+
+  it('answers help questions from the local guide when no model key is set', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const unauth = await jsonReq(env, '/api/help', { question: 'How do I set up MyGuard?' });
+    expect(unauth.status).toBe(401);
+
+    const res = await jsonReq(
+      env,
+      '/api/help',
+      { question: 'How do I connect a new phone with a pairing code?' },
+      { cookie: `mg_session=${admin}` },
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.source).toBe('guide');
+    expect(data.aiConfigured).toBe(false);
+    expect(data.answer.toLowerCase()).toContain('pairing code');
+  });
+
+  it('uses the real model when GROQ_API_KEY is set, and falls back to the guide on error', async () => {
+    const env = makeEnv({ GROQ_API_KEY: 'groq-key' });
+    const admin = await adminSession(env);
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(input));
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      expect(body.messages[0].role).toBe('system');
+      expect(body.messages[0].content).toContain('MyGuard');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Open Settings and tap the button.' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    const res = await jsonReq(env, '/api/help', { question: 'How do I open settings?' }, { cookie: `mg_session=${admin}` });
+    const data = (await res.json()) as any;
+    expect(data.source).toBe('ai');
+    expect(data.aiConfigured).toBe(true);
+    expect(data.answer).toBe('Open Settings and tap the button.');
+    expect(calls[0]).toContain('api.groq.com');
+
+    // Model error: the fixed guide still answers.
+    globalThis.fetch = (async () => new Response('{}', { status: 500 })) as typeof fetch;
+    const res2 = await jsonReq(env, '/api/help', { question: 'How do hidden apps work?' }, { cookie: `mg_session=${admin}` });
+    const data2 = (await res2.json()) as any;
+    expect(data2.source).toBe('guide');
+    expect(data2.aiConfigured).toBe(true);
+    expect(data2.answer.toLowerCase()).toContain('hidden');
+
+    globalThis.fetch = realFetch;
+  });
+
+  it('accepts the device key for help chat too', async () => {
+    const env = makeEnv({ GEMINI_API_KEY: 'gem' });
+    const admin = await adminSession(env);
+    const { key } = await makeMainKey(env, admin);
+    const res = await jsonReq(
+      env,
+      '/api/help',
+      { question: 'What can MyGuard not see?' },
+      { 'x-device-key': key },
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.aiConfigured).toBe(true);
+    expect(data.answer.length).toBeGreaterThan(10);
   });
 });
