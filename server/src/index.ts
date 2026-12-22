@@ -4,27 +4,57 @@ import {
   OAUTH_STATE_COOKIE,
   SESSION_COOKIE,
   SESSION_TTL_SEC,
-  createSession,
+  createAdminSession,
+  createDeviceSession,
+  createUserSession,
   emailIsAllowed,
   githubAuthorizeUrl,
   githubExchangeCode,
   githubVerifiedEmails,
+  isAdminEmail,
   isLoginConfigured,
   normalizeEmail,
   randomHex,
   sha256Hex,
   timingSafeEqualSecret,
-  verifyDeviceKey,
-  verifySession,
+  verifyPassword,
+  verifyToken,
   type Session,
 } from './auth';
-import { bumpVersion, getMeta, getVersion, setMeta } from './db';
+import {
+  UNLOCK_MAX_FAILS,
+  UNLOCK_WINDOW_MS,
+  adminOverview,
+  clearFailures,
+  createDeviceWithKey,
+  createPairing,
+  createUser,
+  deviceByKey,
+  disconnectDevice,
+  getDevice,
+  getUser,
+  listDevices,
+  pairDevice,
+  recordFailure,
+  renameDevice,
+  rotateDeviceKey,
+  setMainDevice,
+  setUserDisabled,
+  setUserPassword,
+  tooManyAttempts,
+  touchDevice,
+  verifyUserLogin,
+  type DeviceWithUser,
+} from './accounts';
+import { bumpVersion, getVersion } from './db';
+import { HELP_MAX_QUESTION, helpAnswer } from './help';
 import { appPage, loginPage, messagePage } from './page';
 import {
   PayloadError,
   getScanDetail,
-  loadAlerts,
+  isVtConfigured,
   loadState,
+  loadVerdicts,
   receiveScan,
 } from './state';
 import type { Env } from './types';
@@ -62,11 +92,32 @@ function cookieOpts(c: Context<AppEnv>, maxAge: number, path = '/') {
   };
 }
 
+function clientIp(c: Context<AppEnv>): string {
+  return (
+    c.req.header('cf-connecting-ip') ??
+    c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+    'unknown'
+  );
+}
+
+/** Read the session cookie and check the role against the database. */
 async function currentSession(c: Context<AppEnv>): Promise<Session | null> {
   const env = c.env;
-  if (!isLoginConfigured(env)) return null;
+  if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) return null;
   const token = getCookie(c, SESSION_COOKIE);
-  return verifySession(token, env.SESSION_SECRET!, env.ALLOWED_EMAIL!);
+  const payload = await verifyToken(token, env.SESSION_SECRET);
+  if (!payload) return null;
+  if (payload.r === 'admin') {
+    if (typeof payload.e !== 'string' || !isAdminEmail(env, payload.e)) return null;
+    return { role: 'admin', email: normalizeEmail(payload.e), exp: payload.exp };
+  }
+  if (payload.r === 'user' && typeof payload.u === 'number') {
+    const user = await getUser(env.DB, payload.u);
+    if (!user || user.disabled === 1) return null;
+    if (user.sess_ver !== payload.v) return null;
+    return { role: 'user', email: user.username, userId: user.id, username: user.username, exp: payload.exp };
+  }
+  return null;
 }
 
 /** Cookie-authenticated JSON POSTs must come from our own page. */
@@ -92,23 +143,58 @@ async function jsonBody(c: Context<AppEnv>): Promise<Record<string, unknown>> {
   }
 }
 
-/** Device-authenticated request: X-Device-Key header, compared in constant time. */
-async function requireDevice(c: Context<AppEnv>): Promise<Response | null> {
-  const stored = await getMeta(c.env.DB, 'device_key_hash');
-  if (!stored) {
-    return c.json(
-      {
-        error:
-          'No device key is set on the server. Open the MyGuard website, go to Settings and create a device key.',
-      },
-      401,
-    );
+function str(v: unknown, max = 200): string {
+  return typeof v === 'string' ? v.trim().slice(0, max) : '';
+}
+
+/**
+ * Device-authenticated request: X-Device-Key header. A device belongs to an
+ * account; a disabled account stops its devices too.
+ */
+async function requireDevice(c: Context<AppEnv>): Promise<{ device: DeviceWithUser } | { response: Response }> {
+  const key = c.req.header('x-device-key') ?? null;
+  if (!key) {
+    return { response: c.json({ error: 'Send the device key in the X-Device-Key header.' }, 401) };
   }
-  const provided = c.req.header('x-device-key') ?? null;
-  if (!(await verifyDeviceKey(provided, stored))) {
-    return c.json({ error: 'Device key is wrong.' }, 401);
+  const device = await deviceByKey(c.env.DB, key);
+  if (!device) {
+    return { response: c.json({ error: 'Device key is wrong, or this device was disconnected.' }, 401) };
   }
-  return null;
+  if (device.user_disabled === 1) {
+    return { response: c.json({ error: 'This account is disabled. Ask the admin.' }, 403) };
+  }
+  return { device };
+}
+
+/** Devices that a session may see: all for an admin, own devices for a user. */
+async function devicesForSession(env: Env, session: Session) {
+  const all = await listDevices(env.DB);
+  if (session.role === 'admin') return all;
+  return all.filter((d) => d.user_id === session.userId);
+}
+
+/** Resolve the device a session asks for, or null when it is not allowed to see it. */
+async function resolveDevice(
+  c: Context<AppEnv>,
+  session: Session,
+  requestedId?: number | null,
+): Promise<DeviceWithUser | null> {
+  const list = await devicesForSession(c.env, session);
+  if (list.length === 0) return null;
+  if (requestedId && Number.isFinite(requestedId)) {
+    return list.find((d) => d.id === requestedId) ?? null;
+  }
+  return list.find((d) => d.is_main === 1) ?? list.find((d) => d.connected === 1) ?? list[0];
+}
+
+function publicDevice(d: DeviceWithUser) {
+  return {
+    id: d.id,
+    name: d.name,
+    isMain: d.is_main === 1,
+    connected: d.connected === 1,
+    linkedUser: d.username ?? null,
+  };
 }
 
 // --- Pages and login --------------------------------------------------------
@@ -122,7 +208,54 @@ app.get('/login', async (c) => {
   const session = await currentSession(c);
   if (session) return c.redirect('/app', 302);
   c.header('Cache-Control', 'no-store');
-  return c.html(loginPage(isLoginConfigured(c.env)));
+  return c.html(
+    loginPage({
+      github: isLoginConfigured(c.env) && Boolean(c.env.SESSION_SECRET && c.env.SESSION_SECRET.length >= 16),
+      error: c.req.query('e') ?? null,
+    }),
+  );
+});
+
+app.post('/auth/login', async (c) => {
+  const env = c.env;
+  const failed = () => c.redirect('/login?e=bad', 303);
+  if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) {
+    return c.html(messagePage('Login is not set up', 'The server is missing SESSION_SECRET.'), 503);
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    body = await c.req.parseBody();
+  } catch {
+    body = {};
+  }
+  const username = str(body.username, 64);
+  const password = typeof body.password === 'string' ? body.password.slice(0, 300) : '';
+  const now = Date.now();
+  const ipKey = `ip:${clientIp(c)}`;
+  const userKey = `name:${username.toLowerCase()}`;
+  if ((await tooManyAttempts(env.DB, ipKey, now)) || (await tooManyAttempts(env.DB, userKey, now))) {
+    return c.redirect('/login?e=rate', 303);
+  }
+  if (!username || !password) {
+    await recordFailure(env.DB, ipKey, now);
+    return failed();
+  }
+  const user = await verifyUserLogin(env.DB, username, password);
+  if (!user) {
+    await recordFailure(env.DB, ipKey, now);
+    await recordFailure(env.DB, userKey, now);
+    return failed();
+  }
+  if (user.disabled === 1) {
+    await recordFailure(env.DB, ipKey, now);
+    return c.redirect('/login?e=disabled', 303);
+  }
+  await clearFailures(env.DB, ipKey);
+  await clearFailures(env.DB, userKey);
+  await env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now, user.id).run();
+  const token = await createUserSession(user.id, user.username, user.sess_ver, env.SESSION_SECRET!, now);
+  setCookie(c, SESSION_COOKIE, token, cookieOpts(c, SESSION_TTL_SEC));
+  return c.redirect('/app', 303);
 });
 
 app.get('/auth/github', async (c) => {
@@ -130,8 +263,8 @@ app.get('/auth/github', async (c) => {
   if (!isLoginConfigured(env)) {
     return c.html(
       messagePage(
-        'Login is not set up',
-        'The owner must set ALLOWED_EMAIL, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and SESSION_SECRET on the server.',
+        'GitHub login is not set up',
+        'The owner must set GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and SESSION_SECRET on the server. Normal user accounts sign in with username and password.',
       ),
       503,
     );
@@ -171,17 +304,17 @@ app.get('/auth/callback', async (c) => {
   }
 
   const emails = await githubVerifiedEmails(token);
-  if (!emailIsAllowed(emails, env.ALLOWED_EMAIL!)) {
+  if (!emailIsAllowed(emails, env)) {
     return c.html(
       messagePage(
         'This account is not allowed',
-        'Only the owner email address can use this MyGuard server. No account was created.',
+        'Only the two admin email addresses can use GitHub login. No account was created.',
       ),
       403,
     );
   }
-
-  const session = await createSession(normalizeEmail(env.ALLOWED_EMAIL), env.SESSION_SECRET!);
+  const matched = emails.find((e) => e.verified && isAdminEmail(env, e.email))!;
+  const session = await createAdminSession(matched.email, env.SESSION_SECRET!);
   setCookie(c, SESSION_COOKIE, session, cookieOpts(c, SESSION_TTL_SEC));
   return c.redirect('/app', 302);
 });
@@ -195,7 +328,12 @@ app.get('/app', async (c) => {
   const session = await currentSession(c);
   if (!session) return c.redirect('/login', 302);
   c.header('Cache-Control', 'no-store');
-  return c.html(appPage(session.email));
+  return c.html(
+    appPage({
+      role: session.role,
+      signedInAs: session.role === 'admin' ? session.email : session.username ?? '',
+    }),
+  );
 });
 
 // --- Web API (cookie session) -----------------------------------------------
@@ -205,16 +343,33 @@ app.get('/api/state', async (c) => {
   if (!session) return c.json({ error: 'Not signed in.' }, 401);
   c.header('Cache-Control', 'no-store');
   const now = Date.now();
+  const deviceIdRaw = c.req.query('device');
+  const requested = deviceIdRaw ? Number(deviceIdRaw) : null;
+  const list = await devicesForSession(c.env, session);
+  const device = await resolveDevice(c, session, requested);
+  if (requested && !device) return c.json({ error: 'Unknown device.' }, 404);
+
   const sinceRaw = c.req.query('since');
-  if (sinceRaw !== undefined) {
+  if (sinceRaw !== undefined && !requested) {
     const since = Number(sinceRaw);
     const version = await getVersion(c.env.DB);
     if (Number.isFinite(since) && since === version) {
       return c.json({ changed: false, version });
     }
   }
-  const state = await loadState(c.env, now);
-  return c.json({ changed: true, signedInAs: session.email, ...state });
+  const state = await loadState(c.env, device ? device.id : null, now);
+  if (device) {
+    state.deviceKey = { set: Boolean(device.key_hash), setAt: null };
+  }
+  return c.json({
+    changed: true,
+    aiConfigured: Boolean(c.env.GROQ_API_KEY?.trim() || c.env.GEMINI_API_KEY?.trim()),
+    role: session.role,
+    signedInAs: session.role === 'admin' ? session.email : session.username ?? '',
+    device: device ? publicDevice(device) : null,
+    devices: list.filter((d) => session.role === 'admin' || d.connected === 1).map(publicDevice),
+    ...state,
+  });
 });
 
 app.post('/api/trust', async (c) => {
@@ -222,16 +377,18 @@ app.post('/api/trust', async (c) => {
   if (!session) return c.json({ error: 'Not signed in.' }, 401);
   if (!webPostAllowed(c)) return c.json({ error: 'Bad request origin.' }, 403);
   const body = await jsonBody(c);
-  const pkg = typeof body.package === 'string' ? body.package : '';
+  const pkg = str(body.package);
   const trusted = body.trusted === true;
   if (!pkg) return c.json({ error: 'Missing package.' }, 400);
-  const existing = await c.env.DB.prepare('SELECT package FROM apps WHERE package = ?')
-    .bind(pkg)
-    .first();
-  if (!existing) return c.json({ error: 'Unknown app.' }, 404);
-  await c.env.DB.prepare('UPDATE apps SET trusted = ?, trusted_at = ? WHERE package = ?')
-    .bind(trusted ? 1 : 0, trusted ? Date.now() : null, pkg)
+  const deviceId = Number(body.deviceId);
+  const device = await resolveDevice(c, session, Number.isFinite(deviceId) && deviceId > 0 ? deviceId : null);
+  if (!device) return c.json({ error: 'Unknown device.' }, 404);
+  const res = await c.env.DB.prepare(
+    'UPDATE apps SET trusted = ?, trusted_at = ? WHERE device_id = ? AND package = ?',
+  )
+    .bind(trusted ? 1 : 0, trusted ? Date.now() : null, device.id, pkg)
     .run();
+  if (!res.meta.changes) return c.json({ error: 'Unknown app.' }, 404);
   await bumpVersion(c.env.DB);
   return c.json({ ok: true, version: await getVersion(c.env.DB) });
 });
@@ -239,8 +396,21 @@ app.post('/api/trust', async (c) => {
 app.post('/api/device-key', async (c) => {
   const session = await currentSession(c);
   if (!session) return c.json({ error: 'Not signed in.' }, 401);
+  if (session.role !== 'admin') return c.json({ error: 'Only an admin can do this.' }, 403);
   if (!webPostAllowed(c)) return c.json({ error: 'Bad request origin.' }, 403);
   const body = await jsonBody(c);
+  const deviceId = Number(body.deviceId);
+  let device = Number.isFinite(deviceId) && deviceId > 0 ? await getDevice(c.env.DB, deviceId) : null;
+  if (!device) {
+    const list = await listDevices(c.env.DB);
+    device = list.find((d) => d.is_main === 1) ?? list[0] ?? null;
+  }
+  if (!device) {
+    // No device yet: make the main phone with a key.
+    const created = await createDeviceWithKey(c.env.DB, 'Main phone', null, Date.now());
+    await bumpVersion(c.env.DB);
+    return c.json({ ok: true, key: created.key, deviceId: created.id, version: await getVersion(c.env.DB) });
+  }
   let key: string;
   if (body.key !== undefined) {
     if (typeof body.key !== 'string') return c.json({ error: 'The key must be text.' }, 400);
@@ -249,16 +419,16 @@ app.post('/api/device-key', async (c) => {
       return c.json({ error: 'Use a key with 16 to 128 characters.' }, 400);
     }
     if (/\s/.test(key)) return c.json({ error: 'The key must not contain spaces.' }, 400);
+    await c.env.DB.prepare('UPDATE devices SET key_hash = ?, connected = 1 WHERE id = ?')
+      .bind(await sha256Hex(key), device.id)
+      .run();
   } else {
-    key = randomHex(32);
+    key = await rotateDeviceKey(c.env.DB, device.id);
   }
-  const hash = await sha256Hex(key);
-  await setMeta(c.env.DB, 'device_key_hash', hash);
-  await setMeta(c.env.DB, 'device_key_set_at', String(Date.now()));
   await bumpVersion(c.env.DB);
   c.header('Cache-Control', 'no-store');
   // The key is shown one time. Only its hash is stored.
-  return c.json({ ok: true, key, version: await getVersion(c.env.DB) });
+  return c.json({ ok: true, key, deviceId: device.id, version: await getVersion(c.env.DB) });
 });
 
 app.get('/api/scans/:id', async (c) => {
@@ -266,38 +436,193 @@ app.get('/api/scans/:id', async (c) => {
   if (!session) return c.json({ error: 'Not signed in.' }, 401);
   const id = Number(c.req.param('id'));
   if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'Bad scan id.' }, 400);
+  const scan = await c.env.DB.prepare('SELECT device_id FROM scans WHERE id = ?')
+    .bind(id)
+    .first<{ device_id: number }>();
+  if (!scan) return c.json({ error: 'Scan not found.' }, 404);
+  const allowed = await devicesForSession(c.env, session);
+  if (!allowed.some((d) => d.id === scan.device_id)) return c.json({ error: 'Scan not found.' }, 404);
   c.header('Cache-Control', 'no-store');
-  const detail = await getScanDetail(c.env, id);
+  const detail = await getScanDetail(c.env, scan.device_id, id);
   if (!detail) return c.json({ error: 'Scan not found.' }, 404);
   return c.json(detail);
+});
+
+// --- Help chat (session or device key) --------------------------------------
+
+app.post('/api/help', async (c) => {
+  let allowed = Boolean(await currentSession(c));
+  if (!allowed) {
+    const dev = await requireDevice(c);
+    allowed = !('response' in dev);
+  }
+  if (!allowed) return c.json({ error: 'Not signed in.' }, 401);
+  const body = await jsonBody(c);
+  const question = str(body.question, HELP_MAX_QUESTION + 10);
+  const res = await helpAnswer(c.env, question);
+  return c.json(res);
+});
+
+// --- Admin API (admin only, 403 for everyone else) --------------------------
+
+const adminOnly = async (c: Context<AppEnv>): Promise<Session | Response> => {
+  const session = await currentSession(c);
+  if (!session) return c.json({ error: 'Not signed in.' }, 401);
+  if (session.role !== 'admin') return c.json({ error: 'Admin only.' }, 403);
+  if (!webPostAllowed(c)) return c.json({ error: 'Bad request origin.' }, 403);
+  return session;
+};
+
+app.get('/api/admin/overview', async (c) => {
+  const session = await currentSession(c);
+  if (!session) return c.json({ error: 'Not signed in.' }, 401);
+  if (session.role !== 'admin') return c.json({ error: 'Admin only.' }, 403);
+  c.header('Cache-Control', 'no-store');
+  return c.json(await adminOverview(c.env, Date.now()));
+});
+
+app.post('/api/admin/users', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  try {
+    const id = await createUser(c.env.DB, str(body.username, 40), typeof body.password === 'string' ? body.password : '', Date.now());
+    await bumpVersion(c.env.DB);
+    return c.json({ ok: true, id });
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : 'Could not create the user.' }, 400);
+  }
+});
+
+app.post('/api/admin/users/password', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const user = Number.isFinite(id) ? await getUser(c.env.DB, id) : null;
+  if (!user) return c.json({ error: 'Unknown user.' }, 404);
+  try {
+    await setUserPassword(c.env.DB, id, typeof body.password === 'string' ? body.password : '');
+    return c.json({ ok: true });
+  } catch (e) {
+    return c.json({ error: e instanceof Error ? e.message : 'Could not set the password.' }, 400);
+  }
+});
+
+app.post('/api/admin/users/disabled', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const user = Number.isFinite(id) ? await getUser(c.env.DB, id) : null;
+  if (!user) return c.json({ error: 'Unknown user.' }, 404);
+  await setUserDisabled(c.env.DB, id, body.disabled === true);
+  await bumpVersion(c.env.DB);
+  return c.json({ ok: true });
+});
+
+app.post('/api/admin/devices/pair', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const userId = body.userId === null || body.userId === undefined ? null : Number(body.userId);
+  if (userId !== null) {
+    const user = Number.isFinite(userId) ? await getUser(c.env.DB, userId) : null;
+    if (!user) return c.json({ error: 'Unknown user.' }, 404);
+  }
+  const userIds = userId !== null && Number.isFinite(userId) ? userId : null;
+  const res = await createPairing(c.env.DB, str(body.name, 60), userIds, Date.now());
+  await bumpVersion(c.env.DB);
+  c.header('Cache-Control', 'no-store');
+  return c.json({ ok: true, ...res });
+});
+
+app.post('/api/admin/devices/key', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const device = Number.isFinite(id) ? await getDevice(c.env.DB, id) : null;
+  if (!device) return c.json({ error: 'Unknown device.' }, 404);
+  const key = await rotateDeviceKey(c.env.DB, id);
+  await bumpVersion(c.env.DB);
+  c.header('Cache-Control', 'no-store');
+  return c.json({ ok: true, key, deviceId: id });
+});
+
+app.post('/api/admin/devices/main', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const device = Number.isFinite(id) ? await getDevice(c.env.DB, id) : null;
+  if (!device) return c.json({ error: 'Unknown device.' }, 404);
+  await setMainDevice(c.env.DB, id);
+  await bumpVersion(c.env.DB);
+  return c.json({ ok: true });
+});
+
+app.post('/api/admin/devices/disconnect', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const device = Number.isFinite(id) ? await getDevice(c.env.DB, id) : null;
+  if (!device) return c.json({ error: 'Unknown device.' }, 404);
+  await disconnectDevice(c.env.DB, id);
+  await bumpVersion(c.env.DB);
+  return c.json({ ok: true });
+});
+
+app.post('/api/admin/devices/rename', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const device = Number.isFinite(id) ? await getDevice(c.env.DB, id) : null;
+  if (!device) return c.json({ error: 'Unknown device.' }, 404);
+  await renameDevice(c.env.DB, id, str(body.name, 60));
+  await bumpVersion(c.env.DB);
+  return c.json({ ok: true });
 });
 
 // --- Device API (X-Device-Key header) ---------------------------------------
 
 app.get('/api/verdicts', async (c) => {
-  const denied = await requireDevice(c);
-  if (denied) return denied;
+  const auth = await requireDevice(c);
+  if ('response' in auth) return auth.response;
+  const device = auth.device;
   c.header('Cache-Control', 'no-store');
   const now = Date.now();
-  const { alerts, pendingVt, version } = await loadAlerts(c.env);
+  await touchDevice(c.env.DB, device, now);
+  const set = await loadVerdicts(c.env, device.id, isVtConfigured(c.env));
+  const version = await getVersion(c.env.DB);
   const last = await c.env.DB.prepare(
-    'SELECT id, received_at FROM scans ORDER BY id DESC LIMIT 1',
-  ).first<{ id: number; received_at: number }>();
+    'SELECT id, received_at FROM scans WHERE device_id = ? ORDER BY id DESC LIMIT 1',
+  )
+    .bind(device.id)
+    .first<{ id: number; received_at: number }>();
   return c.json({
     ok: true,
     serverTime: now,
     version,
-    alerts,
-    pendingVt,
+    alerts: set.alerts,
+    apps: set.apps,
+    counts: set.counts,
+    pendingVt: set.counts.pendingVt,
     vtConfigured: Boolean(c.env.VT_API_KEY?.trim()),
     lastScanId: last?.id ?? null,
     lastScanAt: last?.received_at ?? null,
+    hiddenCount: set.hiddenCount,
+    account: device.user_id != null ? { username: device.username } : null,
+    deviceName: device.name,
   });
 });
 
 app.post('/api/scan', async (c) => {
-  const denied = await requireDevice(c);
-  if (denied) return denied;
+  const auth = await requireDevice(c);
+  if ('response' in auth) return auth.response;
+  const device = auth.device;
   let raw: unknown;
   try {
     raw = await c.req.json();
@@ -306,7 +631,7 @@ app.post('/api/scan', async (c) => {
   }
   const now = Date.now();
   try {
-    const result = await receiveScan(c.env, raw, now);
+    const result = await receiveScan(c.env, device.id, raw, now);
     return c.json({
       ok: true,
       serverTime: now,
@@ -316,6 +641,8 @@ app.post('/api/scan', async (c) => {
       alerts: result.alerts,
       pendingVt: result.pendingVt,
       vtConfigured: result.vtConfigured,
+      changes: result.changes,
+      hiddenCount: result.hiddenCount,
     });
   } catch (err) {
     if (err instanceof PayloadError) {
@@ -324,6 +651,66 @@ app.post('/api/scan', async (c) => {
     console.error('scan failed', err);
     return c.json({ error: 'The server could not save the scan.' }, 500);
   }
+});
+
+/** The phone enters the pairing code from the website and gets its device key. */
+app.post('/api/pair', async (c) => {
+  const body = await jsonBody(c);
+  const code = str(body.code, 20);
+  if (!code) return c.json({ error: 'Type the pairing code.' }, 400);
+  const now = Date.now();
+  const ipKey = `pair:${clientIp(c)}`;
+  if (await tooManyAttempts(c.env.DB, ipKey, now, 20, 15 * 60 * 1000)) {
+    return c.json({ error: 'Too many tries. Wait 15 minutes.' }, 429);
+  }
+  const paired = await pairDevice(c.env.DB, code, now);
+  if (!paired) {
+    await recordFailure(c.env.DB, ipKey, now);
+    return c.json({ error: 'The pairing code is wrong or too old. Make a new code on the website.' }, 400);
+  }
+  await clearFailures(c.env.DB, ipKey);
+  await bumpVersion(c.env.DB);
+  c.header('Cache-Control', 'no-store');
+  return c.json({
+    ok: true,
+    key: paired.key,
+    deviceId: paired.device.id,
+    deviceName: paired.device.name,
+    account: paired.device.user_id != null ? { username: paired.device.username } : null,
+    serverTime: now,
+  });
+});
+
+/** App lock: check the linked account password on the server. */
+app.post('/api/device/unlock', async (c) => {
+  const auth = await requireDevice(c);
+  if ('response' in auth) return auth.response;
+  const device = auth.device;
+  const now = Date.now();
+  const key = `unlock:${device.id}`;
+  if (await tooManyAttempts(c.env.DB, key, now, UNLOCK_MAX_FAILS, UNLOCK_WINDOW_MS)) {
+    return c.json({ error: 'Too many tries. Wait 5 minutes.' }, 429);
+  }
+  if (device.user_id == null) {
+    return c.json({ error: 'This device has no linked account. Set a PIN in the app.' }, 400);
+  }
+  const user = await getUser(c.env.DB, device.user_id);
+  if (!user || user.disabled === 1) {
+    return c.json({ error: 'This account is disabled. Ask the admin.' }, 403);
+  }
+  const body = await jsonBody(c);
+  const password = typeof body.password === 'string' ? body.password : '';
+  const ok = await verifyPassword(password, user.pass_hash);
+  if (!ok) {
+    await recordFailure(c.env.DB, key, now);
+    return c.json({ error: 'Wrong password.' }, 401);
+  }
+  await clearFailures(c.env.DB, key);
+  await touchDevice(c.env.DB, device, now);
+  const secret = c.env.SESSION_SECRET;
+  const token = secret ? await createDeviceSession(device.id, user.username, secret, undefined, now) : null;
+  c.header('Cache-Control', 'no-store');
+  return c.json({ ok: true, username: user.username, token, expiresAt: now + 7 * 86_400_000 });
 });
 
 app.notFound((c) => c.json({ error: 'Not found.' }, 404));
