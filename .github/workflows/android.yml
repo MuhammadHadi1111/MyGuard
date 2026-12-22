@@ -14,6 +14,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
@@ -41,3 +43,20 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 90
+
+      # One-tap install: a GitHub Release with the APK attached.
+      # Tag "latest" always points to the newest build from main.
+      - name: Publish the release APK
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)
+          if [ -z "$VER" ]; then echo "No versionName found"; exit 1; fi
+          APK="MyGuard-$VER.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK"
+          ls -l "$APK"
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest "$APK" --target "$GITHUB_SHA" --title "MyGuard APK" --notes "MyGuard APK"
+          gh release view latest --json url,assets
