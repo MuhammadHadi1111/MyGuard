@@ -113,3 +113,70 @@ This file lists every real failure found while building MyGuard, and what was do
 
 - **Cause:** `Make main` on a second device could leave two devices with `is_main = 1`.
 - **Fix:** `setMainDevice` uses a D1 batch that clears the old main flag and sets the new one in one transaction. Tested in api.test.ts.
+
+## 22. A GitHub Release needs `contents: write`
+
+- **Cause:** the workflow had `permissions: contents: read` (top level). Creating a release with `GITHUB_TOKEN` fails with 403 otherwise.
+- **Fix:** the build job asks for `permissions: contents: write`. Only a run on `refs/heads/main` publishes. The workflow deletes the old `latest` release and tag first, then creates `latest` at the pushed commit with the APK attached (`MyGuard-<versionName>.apk`), title and notes one line: "MyGuard APK". The artifact upload stays as before.
+
+## 23. A debug APK from CI cannot update the old app
+
+- **Symptom (found while planning round 2):** every GitHub runner creates a fresh debug keystore, so each build had a different signing key. Android then refuses to install the new APK over the old one ("App not installed") and keeps the old app.
+- **Fix:** a fixed test key was made once with `keytool` (`CN=MyGuard`, alias `myguard`) and stored as base64 text in `android/keystore.b64` (text, because binary files cannot be pushed with the text-only tools). `android/app/build.gradle.kts` decodes it into the build folder and uses it as the debug signing config, locally and in CI. The APK signature was checked with `apksigner verify --print-certs` (SHA-256 `ea2d74c1…192c044`), the same as the key. The same `applicationId` means an installed update keeps the app data: PIN, server URL, history. `SecureStore` uses the Android Keystore, which also survives app updates. Keystore passwords are the standard debug ones; the key is not a secret and is only for this private sideloaded app.
+
+## 24. `mipmap-anydpi` broke the Android resource link
+
+- **Symptom:** after moving the adaptive icons from `mipmap-anydpi-v26` to `mipmap-anydpi` (lint `ObsoleteSdkInt`), the build failed: `resource mipmap/ic_launcher not found` in the manifest.
+- **Cause:** AAPT2 only links `<adaptive-icon>` in a `-v26` folder, even with `minSdk 26`.
+- **Fix:** the folder stays `mipmap-anydpi-v26`. `android/app/lint.xml` ignores `ObsoleteSdkInt` for that one folder, with a comment that says why.
+
+## 25. `java.util.Base64` in `build.gradle.kts`
+
+- **Symptom:** `Unresolved reference: util` in the signing config.
+- **Cause:** in the Kotlin build script `java` is Gradle's Java extension, not the package.
+- **Fix:** `import java.util.Base64` at the top of the file and use `Base64.getMimeDecoder()`.
+
+## 26. The lint fix for `DataExtractionRules` raised a second warning
+
+- **Symptom:** after adding `android:dataExtractionRules`, lint warned that it only applies from Android 12 and `minSdk` is 26.
+- **Fix:** add `android:fullBackupContent="false"` next to `allowBackup="false"` (backup stays off for every Android version).
+
+## 27. Security review: two logins in the same second got the same session token
+
+- **Symptom (found by the new test, not by a user):** two logins in the same second returned byte-identical cookies because the token held only role, id and timestamps.
+- **Fix:** every token now carries a random 12-byte nonce (`j`). Test: two logins give two different tokens; a tampered token and a token signed with an older secret are rejected.
+
+## 28. Security review: hidden app names leaked through `/api/state`
+
+- **Symptom:** the state API sent `hiddenPackages` (the package names of hidden apps) to the website, while the rule says hidden apps are hidden on the website too.
+- **Fix:** removed the field and its query. Only `hiddenCount` is sent. Test updated: `hiddenPackages` is `undefined`.
+
+## 29. Security review: help chat had no CSRF check on cookie auth
+
+- **Symptom:** `POST /api/help` accepted a cookie-authenticated request from any form page (device-key calls were not affected).
+- **Fix:** when the session cookie is used, `/api/help` now needs the `x-myguard: web` header and a same-site origin (same guard as the admin POSTs). The page's help script sends the header; page test checks it.
+
+## 30. Security review: login and logout forms could be posted from another site
+
+- **Symptom:** a different site could log the visitor into an account the attacker chose (login CSRF) or log them out.
+- **Fix:** `POST /auth/login` and `POST /logout` refuse a request whose `Origin` header belongs to another host (403). Requests without an `Origin` header (old browsers, scripts with no cookie) still follow the normal checks. Test: cross-site origin gets 403 and no cookie; same-origin origin logs in.
+
+## 31. Security review: no size limit on scan uploads
+
+- **Symptom:** the scan route read any JSON body and only checked `apps.length` and text lengths after parsing; a huge body was parsed in memory first.
+- **Fix:** `MAX_SCAN_BYTES = 2_000_000`. The route rejects a larger `Content-Length` and also reads the body as text and rejects text over the limit, with 413 and `{"error":"The scan is too large."}`. Test sends a 2.1 MB body and expects 413.
+
+## 32. Security review: error logs could carry request details
+
+- **Symptom:** `console.error('scan failed', err)` and the other handlers logged the whole error object (stack, possibly payload values).
+- **Fix:** one helper `logError(what, err)` logs only `what: ErrorName: message` with the message cut to 200 characters. A test spies on `console.log`/`console.error` during a failed login, a bad device key and a bad pairing code and checks that no password, device key or session token appears.
+
+## 33. Security review: headers, and the items checked and kept
+
+- **Added:** `Strict-Transport-Security` on HTTPS only (not on plain http / local tests), `Permissions-Policy: geolocation=(), camera=(), microphone=(), usb=()`. Already present and now covered by tests: CSP with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+- **Session cookie:** HttpOnly, SameSite=Lax, Secure on HTTPS, `Max-Age` 30 days; HMAC-signed; expired tokens rejected; secret change ends all sessions. Tested.
+- **Login rate limit:** 10 failures per 15 minutes per IP and per username. A test now shows the username limit also blocks across different IP addresses, and that another username from the same IP still works.
+- **Password reset:** there is no email reset token at all (so no token to steal or replay). An admin sets the password in the Users tab with the admin session and the CSRF header; the user's session version goes up, so old cookies stop working (covered by existing auth/api tests). Kept as is.
+- **Pairing code:** 8 characters from a 32-character alphabet (40 bits), 15 minutes, one use (the hash is cleared on use), 20 tries per 15 minutes per IP. Tested in existing api tests (one-time use, wrong or old code).
+- **Device key:** only the SHA-256 hash is stored, compared in constant time, rotation and disconnect stop the old key at once. Tested in existing api tests.
+- **Authorization / IDOR:** every admin route checks the admin role; every device route resolves the device from the key, and `/api/state`, `/api/scans/:id`, `/api/trust` check ownership. Existing tests for a user reading another device (403/404) pass unchanged.
