@@ -1,0 +1,25 @@
+# Secrets and local files
+server/.dev.vars
+server/.dev.vars.*
+!.dev.vars.example
+server/.wrangler/
+server/node_modules/
+server/dist/
+*.log
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/captures/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# OS
+.DS_Store
+Thumbs.db
