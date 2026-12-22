@@ -62,6 +62,9 @@ import { processVtQueue } from './virustotal';
 
 type AppEnv = { Bindings: Env };
 
+/** Largest scan upload accepted (bytes of JSON text). */
+const MAX_SCAN_BYTES = 2_000_000;
+
 const app = new Hono<AppEnv>();
 
 // --- Security headers -------------------------------------------------------
@@ -74,6 +77,8 @@ app.use('*', async (c, next) => {
     'Content-Security-Policy',
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
+  if (isSecure(c)) c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  c.header('Permissions-Policy', 'geolocation=(), camera=(), microphone=(), usb=()');
 });
 
 // --- Helpers ----------------------------------------------------------------
@@ -130,6 +135,24 @@ function webPostAllowed(c: Context<AppEnv>): boolean {
   } catch {
     return false;
   }
+}
+
+/** Form POSTs (login, logout) from another site are refused when the browser tells us the origin. */
+function formPostAllowed(c: Context<AppEnv>): boolean {
+  const origin = c.req.header('origin');
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === new URL(c.req.url).host;
+  } catch {
+    return false;
+  }
+}
+
+/** Log an error without request data, secrets or user details. */
+function logError(what: string, err: unknown): void {
+  const name = err instanceof Error ? err.name : 'Error';
+  const msg = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+  console.error(`${what}: ${name}: ${msg}`);
 }
 
 async function jsonBody(c: Context<AppEnv>): Promise<Record<string, unknown>> {
@@ -219,6 +242,9 @@ app.get('/login', async (c) => {
 app.post('/auth/login', async (c) => {
   const env = c.env;
   const failed = () => c.redirect('/login?e=bad', 303);
+  if (!formPostAllowed(c)) {
+    return c.html(messagePage('Login blocked', 'The login form must come from the MyGuard page.'), 403);
+  }
   if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) {
     return c.html(messagePage('Login is not set up', 'The server is missing SESSION_SECRET.'), 503);
   }
@@ -320,6 +346,9 @@ app.get('/auth/callback', async (c) => {
 });
 
 app.post('/logout', (c) => {
+  if (!formPostAllowed(c)) {
+    return c.html(messagePage('Blocked', 'The request must come from the MyGuard page.'), 403);
+  }
   deleteCookie(c, SESSION_COOKIE, { path: '/' });
   return c.redirect('/login', 303);
 });
@@ -451,12 +480,14 @@ app.get('/api/scans/:id', async (c) => {
 // --- Help chat (session or device key) --------------------------------------
 
 app.post('/api/help', async (c) => {
-  let allowed = Boolean(await currentSession(c));
-  if (!allowed) {
+  const session = await currentSession(c);
+  if (session) {
+    // Cookie-authenticated POSTs must carry the page header (CSRF guard).
+    if (!webPostAllowed(c)) return c.json({ error: 'Bad request origin.' }, 403);
+  } else {
     const dev = await requireDevice(c);
-    allowed = !('response' in dev);
+    if ('response' in dev) return dev.response;
   }
-  if (!allowed) return c.json({ error: 'Not signed in.' }, 401);
   const body = await jsonBody(c);
   const question = str(body.question, HELP_MAX_QUESTION + 10);
   const res = await helpAnswer(c.env, question);
@@ -623,9 +654,22 @@ app.post('/api/scan', async (c) => {
   const auth = await requireDevice(c);
   if ('response' in auth) return auth.response;
   const device = auth.device;
+  const declared = Number(c.req.header('content-length') ?? '0');
+  if (Number.isFinite(declared) && declared > MAX_SCAN_BYTES) {
+    return c.json({ error: 'The scan is too large.' }, 413);
+  }
+  let text: string;
+  try {
+    text = await c.req.text();
+  } catch {
+    return c.json({ error: 'Could not read the body.' }, 400);
+  }
+  if (text.length > MAX_SCAN_BYTES) {
+    return c.json({ error: 'The scan is too large.' }, 413);
+  }
   let raw: unknown;
   try {
-    raw = await c.req.json();
+    raw = JSON.parse(text);
   } catch {
     return c.json({ error: 'Body must be JSON.' }, 400);
   }
@@ -648,7 +692,7 @@ app.post('/api/scan', async (c) => {
     if (err instanceof PayloadError) {
       return c.json({ error: err.message }, 400);
     }
-    console.error('scan failed', err);
+    logError('scan failed', err);
     return c.json({ error: 'The server could not save the scan.' }, 500);
   }
 });
@@ -716,7 +760,7 @@ app.post('/api/device/unlock', async (c) => {
 app.notFound((c) => c.json({ error: 'Not found.' }, 404));
 
 app.onError((err, c) => {
-  console.error('unhandled error', err);
+  logError('unhandled error', err);
   if (c.req.path.startsWith('/api/')) return c.json({ error: 'Server error.' }, 500);
   return c.html(messagePage('Server error', 'Something went wrong. Try again in a moment.'), 500);
 });
@@ -732,7 +776,7 @@ export default {
         console.log('vt queue', JSON.stringify(result));
       }
     } catch (err) {
-      console.error('vt queue failed', err);
+      logError('vt queue failed', err);
     }
   },
 } satisfies ExportedHandler<Env>;
