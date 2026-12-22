@@ -12,6 +12,7 @@ import android.util.Log
 class ScanAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
+        MyGuardApp.ctx = app
         val action = intent.action ?: return
         if (!Prefs.setupDone(app)) return
 
@@ -31,6 +32,11 @@ class ScanAlarmReceiver : BroadcastReceiver() {
                         val fullScan = counter % 6 == 0
                         val out = ScanEngine.run(app, "alarm", fullScan = fullScan, forceSend = false)
                         Log.i("MyGuard", "alarm scan: sent=${out.sent} ok=${out.ok} msg=${out.message}")
+                        // Wi-Fi guard is a separate check, also run on the regular alarm.
+                        try {
+                            WifiGuard.checkAndNotify(app)
+                        } catch (t: Throwable) {
+                        }
                     }
                     AlarmScheduler.ACTION_VERDICTS -> {
                         val out = ScanEngine.checkVerdicts(app)
