@@ -43,12 +43,25 @@ import {
   setUserPassword,
   tooManyAttempts,
   touchDevice,
+  userEmail,
   verifyUserLogin,
   type DeviceWithUser,
 } from './accounts';
 import { bumpVersion, getVersion } from './db';
 import { HELP_MAX_QUESTION, helpAnswer } from './help';
-import { appPage, loginPage, messagePage } from './page';
+import { appPage, approvalPage, loginPage, messagePage, setupPage } from './page';
+import {
+  ADMIN_PASSWORD_MIN,
+  addSignInAlert,
+  decideSignInAlert,
+  getAdminPassword,
+  getSignInAlert,
+  hasPasswordSignIn,
+  listSignInAlerts,
+  markAlertsSeen,
+  setAdminPassword,
+  unreadAlertCount,
+} from './signin';
 import {
   PayloadError,
   getScanDetail,
@@ -79,6 +92,21 @@ app.use('*', async (c, next) => {
   );
   if (isSecure(c)) c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   c.header('Permissions-Policy', 'geolocation=(), camera=(), microphone=(), usb=()');
+});
+
+// A pending admin sign in cannot use the API or the admin panel until accepted.
+app.use('/api/*', async (c, next) => {
+  const env = c.env;
+  if (env.SESSION_SECRET && env.SESSION_SECRET.length >= 16) {
+    const payload = await verifyToken(getCookie(c, SESSION_COOKIE), env.SESSION_SECRET);
+    if (payload?.r === 'admin' && typeof payload.p === 'number' && typeof payload.e === 'string') {
+      const alert = await getSignInAlert(env.DB, payload.p);
+      if (alert && alert.status === 'pending' && alert.email === normalizeEmail(payload.e)) {
+        return c.json({ error: 'This sign in is waiting for approval. Open the website and tap Accept.' }, 403);
+      }
+    }
+  }
+  await next();
 });
 
 // --- Helpers ----------------------------------------------------------------
@@ -114,13 +142,21 @@ async function currentSession(c: Context<AppEnv>): Promise<Session | null> {
   if (!payload) return null;
   if (payload.r === 'admin') {
     if (typeof payload.e !== 'string' || !isAdminEmail(env, payload.e)) return null;
-    return { role: 'admin', email: normalizeEmail(payload.e), exp: payload.exp };
+    let pendingAlertId: number | undefined;
+    if (typeof payload.p === 'number') {
+      // This sign in waits for Accept or Refuse. Refused or removed alerts end it.
+      const alert = await getSignInAlert(env.DB, payload.p);
+      if (!alert || alert.email !== normalizeEmail(payload.e) || alert.status === 'refused') return null;
+      if (alert.status === 'pending') pendingAlertId = alert.id;
+    }
+    return { role: 'admin', email: normalizeEmail(payload.e), exp: payload.exp, pendingAlertId };
   }
   if (payload.r === 'user' && typeof payload.u === 'number') {
     const user = await getUser(env.DB, payload.u);
     if (!user || user.disabled === 1) return null;
     if (user.sess_ver !== payload.v) return null;
-    return { role: 'user', email: user.username, userId: user.id, username: user.username, exp: payload.exp };
+    const mail = userEmail(user);
+    return { role: 'user', email: mail, userId: user.id, username: mail, exp: payload.exp };
   }
   return null;
 }
@@ -146,6 +182,15 @@ function formPostAllowed(c: Context<AppEnv>): boolean {
   } catch {
     return false;
   }
+}
+
+/** IP, country and device text for an admin sign-in alert. */
+function signInMeta(c: Context<AppEnv>) {
+  return {
+    ip: clientIp(c),
+    country: (c.req.header('cf-ipcountry') ?? '').trim() || null,
+    agent: c.req.header('user-agent') ?? '',
+  };
 }
 
 /** Log an error without request data, secrets or user details. */
@@ -229,14 +274,44 @@ app.get('/', async (c) => {
 
 app.get('/login', async (c) => {
   const session = await currentSession(c);
-  if (session) return c.redirect('/app', 302);
+  if (session && !session.pendingAlertId) return c.redirect('/app', 302);
   c.header('Cache-Control', 'no-store');
+  const setup = c.req.query('setup');
+  if (setup !== undefined) {
+    return c.html(setupPage({ email: normalizeEmail(setup), error: c.req.query('e') ?? null }));
+  }
   return c.html(
     loginPage({
       error: c.req.query('e') ?? null,
     }),
   );
 });
+
+/** Sign in an admin email with a password: first one is auto-accepted, later ones wait. */
+async function adminPasswordSignIn(c: Context<AppEnv>, email: string, now: number): Promise<Response> {
+  const env = c.env;
+  const meta = signInMeta(c);
+  const again = await hasPasswordSignIn(env.DB, email);
+  const alertId = await addSignInAlert(
+    env.DB,
+    {
+      email,
+      ...meta,
+      method: 'password',
+      result: again ? 'pending' : 'first_sign_in',
+      status: again ? 'pending' : 'accepted',
+    },
+    now,
+  );
+  const token = await createAdminSession(
+    email,
+    env.SESSION_SECRET!,
+    now,
+    again ? { pendingAlertId: alertId } : { alertId },
+  );
+  setCookie(c, SESSION_COOKIE, token, cookieOpts(c, SESSION_TTL_SEC));
+  return c.redirect('/app', 303);
+}
 
 app.post('/auth/login', async (c) => {
   const env = c.env;
@@ -253,22 +328,44 @@ app.post('/auth/login', async (c) => {
   } catch {
     body = {};
   }
-  const username = str(body.username, 64);
+  // The form sends "email". "username" is still read for old cached forms.
+  const email = normalizeEmail(str(body.email ?? body.username, 254));
   const password = typeof body.password === 'string' ? body.password.slice(0, 300) : '';
   const now = Date.now();
   const ipKey = `ip:${clientIp(c)}`;
-  const userKey = `name:${username.toLowerCase()}`;
-  if ((await tooManyAttempts(env.DB, ipKey, now)) || (await tooManyAttempts(env.DB, userKey, now))) {
+  const emailKey = `email:${email || 'unknown'}`;
+  if ((await tooManyAttempts(env.DB, ipKey, now)) || (await tooManyAttempts(env.DB, emailKey, now))) {
     return c.redirect('/login?e=rate', 303);
   }
-  if (!username || !password) {
+  if (!email || !password) {
     await recordFailure(env.DB, ipKey, now);
     return failed();
   }
-  const user = await verifyUserLogin(env.DB, username, password);
+  if (isAdminEmail(env, email)) {
+    const rec = await getAdminPassword(env.DB, email);
+    if (!rec) {
+      // No password yet for this admin email: show the "Set your password" step.
+      return c.redirect('/login?setup=' + encodeURIComponent(email), 303);
+    }
+    const ok = await verifyPassword(password, rec.pass_hash);
+    if (!ok) {
+      await recordFailure(env.DB, ipKey, now);
+      await recordFailure(env.DB, emailKey, now);
+      await addSignInAlert(
+        env.DB,
+        { email, ...signInMeta(c), method: 'password', result: 'wrong_password', status: 'notice' },
+        now,
+      );
+      return failed();
+    }
+    await clearFailures(env.DB, ipKey);
+    await clearFailures(env.DB, emailKey);
+    return adminPasswordSignIn(c, email, now);
+  }
+  const user = await verifyUserLogin(env.DB, email, password);
   if (!user) {
     await recordFailure(env.DB, ipKey, now);
-    await recordFailure(env.DB, userKey, now);
+    await recordFailure(env.DB, emailKey, now);
     return failed();
   }
   if (user.disabled === 1) {
@@ -276,10 +373,84 @@ app.post('/auth/login', async (c) => {
     return c.redirect('/login?e=disabled', 303);
   }
   await clearFailures(env.DB, ipKey);
-  await clearFailures(env.DB, userKey);
+  await clearFailures(env.DB, emailKey);
   await env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now, user.id).run();
-  const token = await createUserSession(user.id, user.username, user.sess_ver, env.SESSION_SECRET!, now);
+  const token = await createUserSession(user.id, userEmail(user), user.sess_ver, env.SESSION_SECRET!, now);
   setCookie(c, SESSION_COOKIE, token, cookieOpts(c, SESSION_TTL_SEC));
+  return c.redirect('/app', 303);
+});
+
+/** First sign in of an admin email: choose the password (12+ characters). */
+app.post('/auth/setup', async (c) => {
+  const env = c.env;
+  if (!formPostAllowed(c)) {
+    return c.html(messagePage('Login blocked', 'The form must come from the MyGuard page.'), 403);
+  }
+  if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) {
+    return c.html(messagePage('Login is not set up', 'The server is missing SESSION_SECRET.'), 503);
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    body = await c.req.parseBody();
+  } catch {
+    body = {};
+  }
+  const email = normalizeEmail(str(body.email, 254));
+  const password = typeof body.password === 'string' ? body.password.slice(0, 300) : '';
+  const repeat = typeof body.repeat === 'string' ? body.repeat.slice(0, 300) : '';
+  const now = Date.now();
+  const ipKey = `ip:${clientIp(c)}`;
+  const back = (e: string) => c.redirect('/login?setup=' + encodeURIComponent(email) + '&e=' + e, 303);
+  if (await tooManyAttempts(env.DB, ipKey, now)) return c.redirect('/login?e=rate', 303);
+  if (!isAdminEmail(env, email)) {
+    await recordFailure(env.DB, ipKey, now);
+    return c.redirect('/login?e=bad', 303);
+  }
+  if (await getAdminPassword(env.DB, email)) return back('exists');
+  if (password.length < ADMIN_PASSWORD_MIN) return back('short');
+  if (password !== repeat) return back('mismatch');
+  await setAdminPassword(env.DB, email, password, now);
+  await clearFailures(env.DB, `email:${email}`);
+  return adminPasswordSignIn(c, email, now);
+});
+
+/** Accept or Refuse a pending admin sign in (from the pending page or a trusted session). */
+app.post('/auth/approve', async (c) => {
+  const env = c.env;
+  if (!formPostAllowed(c)) {
+    return c.html(messagePage('Blocked', 'The request must come from the MyGuard page.'), 403);
+  }
+  if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) {
+    return c.html(messagePage('Login is not set up', 'The server is missing SESSION_SECRET.'), 503);
+  }
+  const payload = await verifyToken(getCookie(c, SESSION_COOKIE), env.SESSION_SECRET);
+  if (!payload || payload.r !== 'admin' || typeof payload.e !== 'string' || !isAdminEmail(env, payload.e)) {
+    return c.redirect('/login', 303);
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    body = await c.req.parseBody();
+  } catch {
+    body = {};
+  }
+  const id = Number(body.id);
+  const decision = body.decision === 'accept' ? 'accepted' : body.decision === 'refuse' ? 'refused' : null;
+  if (!decision || !Number.isInteger(id) || id <= 0) {
+    return c.html(messagePage('Could not do it', 'The request was not valid.'), 400);
+  }
+  // A pending session may decide only its own alert.
+  if (typeof payload.p === 'number' && payload.p !== id) {
+    return c.html(messagePage('Could not do it', 'The request was not valid.'), 400);
+  }
+  const isOwnPending = typeof payload.p === 'number' && payload.p === id;
+  const res = await decideSignInAlert(env.DB, id, decision, Date.now(), { own: isOwnPending });
+  if (decision === 'refused' && isOwnPending) {
+    deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    return c.redirect('/login?e=refused', 303);
+  }
+  if (!res.ok) {
+    return c.html(messagePage('Could not do it', res.error ?? 'Try again.'), 400);
+  }
   return c.redirect('/app', 303);
 });
 
@@ -289,7 +460,7 @@ app.get('/auth/github', async (c) => {
     return c.html(
       messagePage(
         'GitHub login is not set up',
-        'The owner must set GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and SESSION_SECRET on the server. Normal user accounts sign in with username and password.',
+        'The owner must set GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and SESSION_SECRET on the server. Normal accounts sign in with email and password.',
       ),
       503,
     );
@@ -339,7 +510,14 @@ app.get('/auth/callback', async (c) => {
     );
   }
   const matched = emails.find((e) => e.verified && isAdminEmail(env, e.email))!;
-  const session = await createAdminSession(matched.email, env.SESSION_SECRET!);
+  const now = Date.now();
+  // The GitHub link is the backup way in: it is accepted at once and recorded.
+  const alertId = await addSignInAlert(
+    env.DB,
+    { email: matched.email, ...signInMeta(c), method: 'github', result: 'github', status: 'accepted' },
+    now,
+  );
+  const session = await createAdminSession(matched.email, env.SESSION_SECRET!, now, { alertId, viaGithub: true });
   setCookie(c, SESSION_COOKIE, session, cookieOpts(c, SESSION_TTL_SEC));
   return c.redirect('/app', 302);
 });
@@ -356,6 +534,24 @@ app.get('/app', async (c) => {
   const session = await currentSession(c);
   if (!session) return c.redirect('/login', 302);
   c.header('Cache-Control', 'no-store');
+  if (session.pendingAlertId) {
+    // A new admin sign in waits here until the admin taps Accept or Refuse.
+    const alert = await getSignInAlert(c.env.DB, session.pendingAlertId);
+    if (alert) {
+      return c.html(
+        approvalPage({
+          alert: {
+            id: alert.id,
+            at: alert.at,
+            email: alert.email,
+            ip: alert.ip,
+            country: alert.country,
+            agent: alert.agent,
+          },
+        }),
+      );
+    }
+  }
   return c.html(
     appPage({
       role: session.role,
@@ -394,6 +590,10 @@ app.get('/api/state', async (c) => {
     aiConfigured: Boolean(c.env.GROQ_API_KEY?.trim() || c.env.GEMINI_API_KEY?.trim()),
     role: session.role,
     signedInAs: session.role === 'admin' ? session.email : session.username ?? '',
+    signInAlerts:
+      session.role === 'admin'
+        ? { unread: await unreadAlertCount(c.env.DB), items: await listSignInAlerts(c.env.DB, 10) }
+        : { unread: 0, items: [] },
     device: device ? publicDevice(device) : null,
     devices: list.filter((d) => session.role === 'admin' || d.connected === 1).map(publicDevice),
     ...state,
@@ -503,6 +703,41 @@ const adminOnly = async (c: Context<AppEnv>): Promise<Session | Response> => {
   return session;
 };
 
+// --- Admin sign-in alerts ---------------------------------------------------
+
+app.get('/api/admin/alerts', async (c) => {
+  const session = await currentSession(c);
+  if (!session) return c.json({ error: 'Not signed in.' }, 401);
+  if (session.role !== 'admin') return c.json({ error: 'Admin only.' }, 403);
+  c.header('Cache-Control', 'no-store');
+  const alerts = await listSignInAlerts(c.env.DB, 30);
+  const unread = await unreadAlertCount(c.env.DB);
+  return c.json({ alerts, unread, limit: 3 });
+});
+
+app.post('/api/admin/alerts/seen', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  await markAlertsSeen(c.env.DB);
+  await bumpVersion(c.env.DB);
+  return c.json({ ok: true });
+});
+
+app.post('/api/admin/alerts/decide', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const decision = body.accept === true ? 'accepted' : body.accept === false ? 'refused' : null;
+  if (!decision || !Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Send an alert id and accept: true or false.' }, 400);
+  }
+  const res = await decideSignInAlert(c.env.DB, id, decision, Date.now());
+  if (!res.ok) return c.json({ error: res.error ?? 'Could not do it.' }, 400);
+  await bumpVersion(c.env.DB);
+  return c.json({ ok: true });
+});
+
 app.get('/api/admin/overview', async (c) => {
   const session = await currentSession(c);
   if (!session) return c.json({ error: 'Not signed in.' }, 401);
@@ -516,7 +751,9 @@ app.post('/api/admin/users', async (c) => {
   if (guard instanceof Response) return guard;
   const body = await jsonBody(c);
   try {
-    const id = await createUser(c.env.DB, str(body.username, 40), typeof body.password === 'string' ? body.password : '', Date.now());
+    // New accounts are made by email. "username" is still read for old cached pages.
+    const email = str(body.email ?? body.username, 254);
+    const id = await createUser(c.env.DB, email, typeof body.password === 'string' ? body.password : '', Date.now());
     await bumpVersion(c.env.DB);
     return c.json({ ok: true, id });
   } catch (e) {
@@ -644,7 +881,9 @@ app.get('/api/verdicts', async (c) => {
     lastScanId: last?.id ?? null,
     lastScanAt: last?.received_at ?? null,
     hiddenCount: set.hiddenCount,
-    account: device.user_id != null ? { username: device.username } : null,
+    signInAlerts: device.is_main === 1 ? await listSignInAlerts(c.env.DB, 10) : [],
+    account:
+      device.user_id != null ? { username: device.username, email: device.user_email ?? device.username } : null,
     deviceName: device.name,
   });
 });
@@ -719,7 +958,10 @@ app.post('/api/pair', async (c) => {
     key: paired.key,
     deviceId: paired.device.id,
     deviceName: paired.device.name,
-    account: paired.device.user_id != null ? { username: paired.device.username } : null,
+    account:
+      paired.device.user_id != null
+        ? { username: paired.device.username, email: paired.device.user_email ?? paired.device.username }
+        : null,
     serverTime: now,
   });
 });
@@ -753,7 +995,13 @@ app.post('/api/device/unlock', async (c) => {
   const secret = c.env.SESSION_SECRET;
   const token = secret ? await createDeviceSession(device.id, user.username, secret, undefined, now) : null;
   c.header('Cache-Control', 'no-store');
-  return c.json({ ok: true, username: user.username, token, expiresAt: now + 7 * 86_400_000 });
+  return c.json({
+    ok: true,
+    username: user.username,
+    email: userEmail(user),
+    token,
+    expiresAt: now + 7 * 86_400_000,
+  });
 });
 
 app.notFound((c) => c.json({ error: 'Not found.' }, 404));
