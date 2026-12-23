@@ -68,17 +68,27 @@ Android does not let a normal app do everything. MyGuard does not fake results. 
 - Device facts: model, manufacturer, Android version, SDK, security patch date, screen lock on/off, USB debugging on/off, Private DNS mode, app version, and the app's own health (exact alarms, notifications, battery, scan alarm).
 - It never sends APK files, messages, contacts, location, or the device key in a URL. The device key travels in the `X-Device-Key` header over HTTPS.
 
+## Admin sign-in alerts
+
+- Every sign in to an admin email creates an alert row: time, admin email, IP address, country when Cloudflare provides it, a short device summary (browser and system from the user agent) and the result. A wrong password try on an admin email is recorded as a notice too.
+- No email is sent for alerts. They stay on the site (Alerts tab) and on the main phone (card and phone notification).
+- The first password sign in of each admin email is accepted at once. Later sign ins wait on a page with Accept and Refuse. A trusted accepted session can accept or refuse the three newest pending alerts in the Alerts tab; older pending alerts cannot be decided there (refuse or accept them from their own page, or they end with the session).
+- **Known risk:** until an admin email has a password, anyone who types that email on `/login` gets the **Set your password** page. Set both admin passwords right after the first deploy. If someone claims one first, use the GitHub backup `/auth/github` (always accepted), open the Alerts tab, refuse that session, and reset by using the GitHub backup from then on.
+- The country comes from the Cloudflare request and can be wrong or missing (for example on some VPNs or local tests).
+- The phone notification goes only to the device with the Main badge, and only while the app checks in (10-minute check or a manual scan).
+
 ## Security model (two admins, many users)
 
-- **Admin login**: GitHub OAuth, then the verified email must equal `ALLOWED_EMAIL` or `ALLOWED_EMAIL_2` (defaults `workforme903@gmail.com` and `muhammadfha86@gmail.com`). GitHub admin login works when `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` are set. The admin sign-in address is not linked on the login page; the owner opens it directly (see [SETUP.md](SETUP.md), step 6).
-- **User login**: username and password made by an admin in the admin panel. No self sign up. Passwords are stored as PBKDF2-SHA256 (100,000 rounds, random salt). Plain passwords are never stored or logged.
+- **Admin login**: email and password on `/login`. Only `ALLOWED_EMAIL` and `ALLOWED_EMAIL_2` (defaults `workforme903@gmail.com` and `muhammadfha86@gmail.com`) may set a password, on the first sign in (12+ characters, PBKDF2). A later sign in waits for Accept or Refuse. The GitHub backup (`/auth/github`, when `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` are set) is always accepted; it is not linked on the login page (see [SETUP.md](SETUP.md), step 6).
+- **User login**: email and password made by an admin in the admin panel. No self sign up. Emails are stored and matched in lower case. Old rows without an email sign in with the username in the Email box. Passwords are stored as PBKDF2-SHA256 (100,000 rounds, random salt). Plain passwords are never stored or logged; alerts never hold a password.
+- **Sign-in alerts**: alert rows store only time, admin email, IP, country, device summary and result. No password or session token is stored in them.
 - **Sessions**: signed HttpOnly cookies, `Secure` on HTTPS, SameSite=Lax, 30-day expiry, a new random token on every login. A password reset, a disable, or a changed `SESSION_SECRET` ends old sessions. There is no email password-reset flow: the admin sets a new password for a user in the Users tab (with the signed-in admin session and the page CSRF header), and old sessions end at once.
 - **CSRF**: admin actions, trusting apps, device changes and the help chat need the `x-myguard: web` header and a same-site origin. Login and logout forms from another site are refused.
 - **Input limits**: scan uploads are capped at 2 MB (413 when larger), at most 3000 apps, with length limits on every text field. Pairing codes are 8 characters from a 32-character alphabet (40 bits), valid 15 minutes, one use only, with 20 tries per 15 minutes per IP.
 - **Security headers**: CSP, X-Frame-Options DENY, nosniff, Referrer-Policy no-referrer, HSTS on HTTPS, Permissions-Policy locks camera, microphone, location and USB.
 - **Hidden apps stay hidden on the server API**: the state API sends only the hidden count, never the hidden package names.
 - **Logs**: errors log only the error name and a short message, never passwords, session tokens, device keys or app data.
-- **Rate limit**: 10 failed logins per 15 minutes per IP and per username. 8 failed app-unlock tries per 5 minutes per device. 20 pairing tries per 15 minutes per IP.
+- **Rate limit**: 10 failed logins per 15 minutes per IP and per email (and the same for the admin password form and the set-password form). 8 failed app-unlock tries per 5 minutes per device. 20 pairing tries per 15 minutes per IP.
 - **Roles on the server**: a normal user gets 403 on every admin API and sees only their own device and history.
 - **Device API**: every request must carry the device key. The server stores only its SHA-256 hash and compares in constant time. Rotating the key or disconnecting the device stops the old key at once. A disabled account stops its phones too.
 - **Secrets**: `VT_API_KEY`, the chat model keys, the GitHub client secret and `SESSION_SECRET` live only on the server. They are never in the app or the repo.

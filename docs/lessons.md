@@ -180,3 +180,40 @@ This file lists every real failure found while building MyGuard, and what was do
 - **Pairing code:** 8 characters from a 32-character alphabet (40 bits), 15 minutes, one use (the hash is cleared on use), 20 tries per 15 minutes per IP. Tested in existing api tests (one-time use, wrong or old code).
 - **Device key:** only the SHA-256 hash is stored, compared in constant time, rotation and disconnect stop the old key at once. Tested in existing api tests.
 - **Authorization / IDOR:** every admin route checks the admin role; every device route resolves the device from the key, and `/api/state`, `/api/scans/:id`, `/api/trust` check ownership. Existing tests for a user reading another device (403/404) pass unchanged.
+
+## 34. Round 3: the login page must stay quiet about the admin way in
+
+- **Symptom:** the first draft of the new login page added the line "Admins set their password on the first sign in." and the existing tests (and the round-2 rule that `/login` shows no admin hints) failed.
+- **Cause:** the page text leaked how admin sign in works to anyone who opens the site.
+- **Fix:** the login page keeps the old neutral line ("No self sign up. User accounts are made by an admin in the admin panel."). The **Set your password** page appears only after an admin email is typed on the login form, and `/auth/github` stays unlinked. A test checks that `/login` and the set-password page contain no "github".
+
+## 35. Round 3: a waiting admin sign in must be blocked at the API, not only on the page
+
+- **Symptom (found while designing the Accept / Refuse flow):** a pending admin session could open `/app` and see the Accept page, but the page script would still call `/api/state` and `/api/admin/*` with the pending cookie.
+- **Fix:** the session token carries the pending alert id (`p`). One middleware, placed right after the security headers and before every `/api` route, answers 403 for a pending session on all `/api/*`. `currentSession` also returns null when the pending alert is refused or missing, so a refused session cannot come back. Tests: pending session gets 403 on `/api/state` and `/api/admin/overview`, and 401 after Refuse.
+
+## 36. Round 3: one pending alert = one decision, and only the three newest in the panel
+
+- **Cause:** the panel button and the pending page both change the same alert. A pending session that could decide any alert could accept an old one to unlock itself.
+- **Fix:** `POST /auth/approve` from a pending session decides only its own alert and only while it is still pending. A trusted session uses `POST /api/admin/alerts/decide`, which accepts only the three newest pending alerts (older ones get 400 "Only the three newest alerts can be accepted or refused here."). Test: the oldest of four pending alerts is refused with 400; a pending session can accept its own alert and gets 400 for another alert id.
+
+## 37. Round 3: email login with old username rows
+
+- **Cause:** `users` had a unique `username` and no `email`. Existing rows must keep working, and new logins are emails.
+- **Fix:** migration `0003` adds `email` and a unique index on `lower(email)` (NULL rows are allowed many times). New users get `username = email = lower(email)`. Lookup is `(email IS NOT NULL AND lower(email) = ?) OR (email IS NULL AND lower(username) = ?)`. Device queries use `COALESCE(u.email, u.username) AS user_email`. The API sends `email` (falling back to `username` for old rows), and the app falls back too. Test inserts a row with a NULL email and signs in with the mixed-case username.
+
+## 38. Round 3: the phone must not buzz for old alerts on the first fetch
+
+- **Cause:** the main phone keeps the last alert id it notified about. A fresh install or first check would treat every stored alert as new.
+- **Fix:** `RiskNotifier.notifySignInAlerts` sets the baseline on the first non-empty list (no notification) and after that notifies only for ids above the saved one, at most three per check, on the `signin` channel. The card on the Dashboard shows the newest five alerts from a small JSON cache saved by `ScanEngine`.
+
+## 39. Round 3: test helper hid the device summary
+
+- **Symptom:** the approval page test failed: it expected "Chrome on Android" but the alert summary was "Unknown device".
+- **Cause:** the `formLogin` test helper sent no `User-Agent` header.
+- **Fix:** the helper now sends a real Android Chrome user agent. No product code changed; `summarizeAgent` was already right.
+
+## 40. Round 3: saved account name moved to email
+
+- **Cause:** the app saved the linked account as `account_username`. The server now sends `accountEmail`.
+- **Fix:** `Prefs.accountEmail` reads `account_email`; if it is empty it reads the old `account_username`, copies it to `account_email` and removes the old key. `Prefs.setAccountEmail` writes only the new key. `Api` reads `account.email` and falls back to `account.username` (for a server that is not updated yet). No other change to the saved data, so PIN, server URL, history and pairing stay.
