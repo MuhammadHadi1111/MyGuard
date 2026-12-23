@@ -131,6 +131,7 @@ const APP_JS = `
     var bs = document.querySelectorAll('#tabs button');
     for (var j = 0; j < bs.length; j++) bs[j].className = bs[j].getAttribute('data-tab') === name ? 'on' : '';
     if (name === 'devices' || name === 'users') loadOverview();
+    if (name === 'alerts') loadAlerts();
     if (name === 'settings') renderSettings();
     try { window.scrollTo(0, 0); } catch (e) {}
   }
@@ -165,6 +166,13 @@ const APP_JS = `
       h += '<p class="note">No scan has arrived yet for ' + esc(s.device.name) + '. Open the MyGuard app on the phone and tap "Scan now".</p>';
     } else {
       h += '<p class="muted small">Last scan ' + esc(ago(s.latestScan.receivedAt)) + ' (' + esc(fmt(s.latestScan.receivedAt)) + ') &middot; ' + (s.latestScan.full ? 'full scan' : 'change check') + '</p>';
+    }
+    if (role === 'admin' && s.signInAlerts && s.signInAlerts.unread > 0) {
+      h += '<p class="note warn">Sign in alerts: ' + s.signInAlerts.unread + ' unread. Open the Alerts tab to see them.';
+      var pend = 0;
+      for (var ai = 0; ai < s.signInAlerts.items.length; ai++) if (s.signInAlerts.items[ai].status === 'pending') pend++;
+      if (pend > 0) h += ' ' + pend + ' sign in(s) wait for Accept or Refuse.';
+      h += '</p>';
     }
     h += '<div class="chips">';
     h += '<button class="chip" data-filter="dangerous"><b>' + c.dangerous + '</b><span class="badge b-dangerous">Dangerous</span></button>';
@@ -399,7 +407,7 @@ const APP_JS = `
       h += '<div class="dev-head"><strong>' + esc(d.name) + '</strong>';
       if (d.isMain) h += '<span class="badge b-main">Main</span>';
       h += d.connected ? '<span class="badge b-ok">Connected</span>' : '<span class="badge b-dangerous">Disconnected</span>';
-      if (d.username) h += '<span class="badge">User: ' + esc(d.username) + (d.userDisabled ? ' (disabled)' : '') + '</span>';
+      if (d.email || d.username) h += '<span class="badge">User: ' + esc(d.email || d.username) + (d.userDisabled ? ' (disabled)' : '') + '</span>';
       else h += '<span class="badge">No account (PIN lock only)</span>';
       h += '</div>';
       h += '<div class="muted small">' + esc(d.model || 'Model not reported') + (d.android ? ' &middot; Android ' + esc(d.android) : '') + ' &middot; MyGuard ' + esc(d.appVersion || 'unknown') + '</div>';
@@ -446,29 +454,77 @@ const APP_JS = `
       var cur = sel.value;
       var o = '<option value="">No account (PIN lock only)</option>';
       for (var i = 0; i < overview.users.length; i++) {
-        o += '<option value="' + overview.users[i].id + '">' + esc(overview.users[i].username) + '</option>';
+        o += '<option value="' + overview.users[i].id + '">' + esc(overview.users[i].email || overview.users[i].username) + '</option>';
       }
       sel.innerHTML = o;
       if (cur) sel.value = cur;
     }
     var h = '';
     if (!overview.users.length) {
-      h = '<p class="muted small">No user accounts yet. Create one above. Users sign in on the website with the username and password.</p>';
+      h = '<p class="muted small">No user accounts yet. Create one above. Users sign in on the website with the email and password.</p>';
     }
     for (var j = 0; j < overview.users.length; j++) {
       var u = overview.users[j];
-      h += '<div class="dev"><div class="dev-head"><strong>' + esc(u.username) + '</strong>';
+      var uMail = u.email || u.username;
+      h += '<div class="dev"><div class="dev-head"><strong>' + esc(uMail) + '</strong>';
       if (u.disabled) h += '<span class="badge b-dangerous">Disabled</span>';
       else h += '<span class="badge b-ok">Active</span>';
       if (u.devices.length) h += '<span class="badge">' + u.devices.length + ' device(s)</span>';
       h += '</div>';
       h += '<div class="muted small">Last login: ' + esc(u.lastLoginAt ? ago(u.lastLoginAt) : 'never') + ' &middot; Created: ' + esc(fmt(u.createdAt)) + '</div>';
       h += '<div class="btnrow">';
-      h += '<button class="btn small" data-uact="pass" data-id="' + u.id + '" data-name="' + esc(u.username) + '">Reset password</button>';
+      h += '<button class="btn small" data-uact="pass" data-id="' + u.id + '" data-name="' + esc(uMail) + '">Reset password</button>';
       h += '<button class="btn small' + (u.disabled ? '' : ' danger') + '" data-uact="disable" data-id="' + u.id + '" data-val="' + (u.disabled ? '0' : '1') + '">' + (u.disabled ? 'Enable' : 'Disable') + '</button>';
       h += '</div></div>';
     }
     $('userlist').innerHTML = h;
+  }
+
+  // ---------------------------------------------------------- sign-in alerts
+
+  function alertResultText(a){
+    if (a.result === 'first_sign_in') return 'First password sign in (accepted)';
+    if (a.result === 'pending') return a.status === 'accepted' ? 'Sign in accepted' : a.status === 'refused' ? 'Sign in refused' : 'Waiting for Accept or Refuse';
+    if (a.result === 'wrong_password') return 'Wrong password try';
+    if (a.result === 'github') return 'GitHub backup sign in (accepted)';
+    if (a.result === 'refused') return 'Sign in refused';
+    return a.result;
+  }
+
+  function renderAlerts(list, limit){
+    var box = $('alertlist');
+    if (!box) return;
+    if (!list || !list.length) { box.innerHTML = '<p class="muted small">No sign in alerts yet.</p>'; return; }
+    var h = '';
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      h += '<div class="dev"><div class="dev-head"><strong>' + esc(a.email) + '</strong><span class="badge ' + (a.status === 'pending' ? 'b-check' : a.status === 'refused' ? 'b-dangerous' : 'b-ok') + '">' + esc(alertResultText(a)) + '</span></div>';
+      h += '<div class="muted small">' + esc(fmt(a.at)) + ' &middot; IP ' + esc(a.ip || 'unknown') + (a.country ? ' (' + esc(a.country) + ')' : '') + '</div>';
+      h += '<div class="muted small">' + esc(a.agent || 'Unknown device') + '</div>';
+      if (a.status === 'pending' && i < (limit || 3)) {
+        h += '<div class="btnrow"><button class="btn small primary" data-alert-ok="' + a.id + '">Accept</button><button class="btn small danger" data-alert-no="' + a.id + '">Refuse</button></div>';
+      }
+      h += '</div>';
+    }
+    box.innerHTML = h;
+  }
+
+  function loadAlerts(){
+    if (role !== 'admin') return;
+    fetch('/api/admin/alerts', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function(res){ return res.ok ? res.json() : null; })
+      .then(function(data){
+        if (!data) return;
+        renderAlerts(data.alerts || [], data.limit || 3);
+        postJson('/api/admin/alerts/seen', {}).catch(function(){});
+      })
+      .catch(function(){});
+  }
+
+  function decideAlert(id, accept){
+    postJson('/api/admin/alerts/decide', { id: Number(id), accept: accept })
+      .then(function(){ loadAlerts(); refreshNow(); })
+      .catch(function(e){ window.alert('Could not save: ' + e.message); });
   }
 
   function createKey(custom){
@@ -581,6 +637,10 @@ const APP_JS = `
     }
     var sc = t.closest('[data-scan]');
     if (sc) { openScan(sc.getAttribute('data-scan')); return; }
+    var aok = t.closest('[data-alert-ok]');
+    if (aok) { decideAlert(aok.getAttribute('data-alert-ok'), true); return; }
+    var ano = t.closest('[data-alert-no]');
+    if (ano) { if (window.confirm('Refuse this sign in? That session is signed out at once.')) decideAlert(ano.getAttribute('data-alert-no'), false); return; }
     if (t.id === 'newkey') { createKey(null); return; }
     if (t.id === 'copykey' && shownKey) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -605,7 +665,7 @@ const APP_JS = `
     if (t.id === 'newubtn') {
       var u = ($('newuname').value || '').trim();
       var p = $('newupass').value || '';
-      postJson('/api/admin/users', { username: u, password: p })
+      postJson('/api/admin/users', { email: u, password: p })
         .then(function(){ $('newuname').value = ''; $('newupass').value = ''; loadOverview(); })
         .catch(function(e){ window.alert('Could not create the user: ' + e.message); });
       return;
@@ -694,7 +754,7 @@ export function appPage(opts: { role: 'admin' | 'user'; signedInAs: string }): s
   <p class="muted small" id="who" style="margin:0 2px 4px">Signed in as ${escapeHtml(opts.signedInAs)}</p>
   <nav class="tabs" id="tabs">
     <button data-tab="dashboard" class="on">Dashboard</button>
-    ${admin ? '<button data-tab="devices">Devices</button><button data-tab="users">Users</button>' : ''}
+    ${admin ? '<button data-tab="devices">Devices</button><button data-tab="users">Users</button><button data-tab="alerts">Alerts</button>' : ''}
     <button data-tab="help">Help</button>
     <button data-tab="settings">Settings</button>
   </nav>
@@ -750,14 +810,22 @@ export function appPage(opts: { role: 'admin' | 'user'; signedInAs: string }): s
   <section class="sec" id="sec-users" style="display:none">
     <section class="card" id="newuser">
       <h2>Create a user</h2>
-      <p class="muted small">There is no self sign up. A user signs in on the website with this username and password. Each user sees only their own phone and history.</p>
-      <input type="text" id="newuname" placeholder="Username, for example joshua" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <p class="muted small">There is no self sign up. Only the admin makes accounts. A user signs in on the website with this email and password. Each user sees only their own phone and history.</p>
+      <input type="text" id="newuname" placeholder="Email, for example joshua@example.com" autocomplete="off" autocapitalize="none" spellcheck="false">
       <input type="password" id="newupass" placeholder="Password (at least 8 characters)" autocomplete="new-password">
       <button class="btn primary block" id="newubtn">Create user</button>
     </section>
     <section class="card" id="users-card">
       <h2>Users</h2>
       <div id="userlist"><p class="muted">Loading&hellip;</p></div>
+    </section>
+  </section>
+
+  <section class="sec" id="sec-alerts" style="display:none">
+    <section class="card" id="alertcard">
+      <h2>Sign in alerts</h2>
+      <p class="muted small">Every sign in to an admin email, and every wrong password try. Newest first. A new sign in waits until you tap Accept or Refuse. You can decide the three newest alerts here, from a session you trust. No email is sent.</p>
+      <div id="alertlist"><p class="muted">Loading&hellip;</p></div>
     </section>
   </section>
 
@@ -790,13 +858,22 @@ export function appPage(opts: { role: 'admin' | 'user'; signedInAs: string }): s
 }
 
 const LOGIN_ERRORS: Record<string, string> = {
-  bad: 'Wrong username or password.',
+  bad: 'Wrong email or password.',
   rate: 'Too many tries. Wait 15 minutes and try again.',
   disabled: 'This account is disabled. Ask the admin.',
+  refused: 'This sign in was refused. Sign in again if it was you.',
 };
 
-// The public login page shows only the username and password form. Admin sign-in
-// with GitHub stays at /auth/github (opened directly by the owner, never linked here).
+const SETUP_ERRORS: Record<string, string> = {
+  short: 'Use at least 12 characters.',
+  mismatch: 'The two passwords are not the same.',
+  exists: 'This email already has a password. Sign in.',
+  bad: 'That email cannot set a password here.',
+  rate: 'Too many tries. Wait 15 minutes and try again.',
+};
+
+// The public login page shows only email and password. Admin sign-in with the
+// GitHub backup stays at /auth/github (opened directly by the owner, not linked here).
 export function loginPage(opts: { error?: string | null }): string {
   const err = opts.error ? LOGIN_ERRORS[opts.error] ?? 'Login failed. Try again.' : '';
   return `<!doctype html>
@@ -814,11 +891,77 @@ export function loginPage(opts: { error?: string | null }): string {
     <p class="muted">Private security checker for your phones.</p>
     ${err ? `<p class="note warn">${escapeHtml(err)}</p>` : ''}
     <form method="post" action="/auth/login" autocomplete="on">
-      <input type="text" name="username" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <input type="email" name="email" placeholder="Email" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
       <button class="btn block" type="submit">Sign in</button>
     </form>
     <p class="muted small">No self sign up. User accounts are made by an admin in the admin panel.</p>
+  </div>
+</div>
+</body>
+</html>`;
+}
+
+/** First sign in of one of the two admin emails: choose a password (12+ characters). */
+export function setupPage(opts: { email?: string; error?: string | null }): string {
+  const err = opts.error ? SETUP_ERRORS[opts.error] ?? 'Could not set the password. Try again.' : '';
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyGuard: set your password</title>
+<style>${CSS}</style>
+</head>
+<body>
+<div class="login">
+  <div class="card">
+    <h1>Set your password</h1>
+    <p class="muted">First sign in for this admin email. Choose a password with at least 12 characters.</p>
+    ${err ? `<p class="note warn">${escapeHtml(err)}</p>` : ''}
+    <form method="post" action="/auth/setup" autocomplete="on">
+      <input type="email" name="email" placeholder="Admin email" value="${escapeHtml(opts.email ?? '')}" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <input type="password" name="password" placeholder="New password (12+ characters)" autocomplete="new-password" minlength="12" required>
+      <input type="password" name="repeat" placeholder="Repeat password" autocomplete="new-password" minlength="12" required>
+      <button class="btn block" type="submit">Save password and sign in</button>
+    </form>
+    <p class="muted small">Only the two admin emails can use this page. After this, sign in with the email and password like everyone else.</p>
+    <a class="btn block" href="/login">Back to sign in</a>
+  </div>
+</div>
+</body>
+</html>`;
+}
+
+/** A new admin sign in waits here until the admin taps Accept or Refuse. */
+export function approvalPage(opts: {
+  alert: { id: number; at: number; email: string; ip: string; country: string | null; agent: string };
+}): string {
+  const a = opts.alert;
+  const when = new Date(a.at).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyGuard: new sign in</title>
+<style>${CSS}</style>
+</head>
+<body>
+<div class="login">
+  <div class="card">
+    <h1>New sign in to your admin email</h1>
+    <p class="muted">This sign in waits for your decision. If it was you, tap Accept. If not, tap Refuse: that signs this session out and records it.</p>
+    <p class="small"><b>Account:</b> ${escapeHtml(a.email)}<br>
+    <b>Time:</b> ${escapeHtml(when)}<br>
+    <b>IP address:</b> ${escapeHtml(a.ip || 'unknown')}${a.country ? ' (' + escapeHtml(a.country) + ')' : ''}<br>
+    <b>Device:</b> ${escapeHtml(a.agent || 'Unknown device')}</p>
+    <form method="post" action="/auth/approve">
+      <input type="hidden" name="id" value="${a.id}">
+      <button class="btn primary block" type="submit" name="decision" value="accept">Accept</button>
+      <button class="btn danger block" type="submit" name="decision" value="refuse">Refuse</button>
+    </form>
+    <p class="muted small">No email is sent for this. A phone alert goes to the main device. You can also accept or refuse from the Alerts tab in the admin panel.</p>
   </div>
 </div>
 </body>
