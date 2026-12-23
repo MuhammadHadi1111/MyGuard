@@ -107,7 +107,7 @@ function webReq(env: Env, path: string, body: unknown, cookie: string) {
   });
 }
 
-function jsonReq(env: Env, body: unknown, headers: Record<string, string> = {}) {
+function jsonReq(env: Env, path: string, body: unknown, headers: Record<string, string> = {}) {
   return call(env, path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
@@ -292,7 +292,7 @@ describe('login wall and roles', () => {
       expect(res.status).toBe(403);
     }
     for (const [path, body] of [
-      ['/api/admin/users', { username: 'evil', password: 'password-123' }],
+      ['/api/admin/users', { username: 'x', password: 'password-123' }],
       ['/api/admin/users/password', { id, password: 'new-password-1' }],
       ['/api/admin/users/disabled', { id, disabled: true }],
       ['/api/admin/devices/pair', { name: 'x', userId: null }],
@@ -476,7 +476,7 @@ describe('devices, pairing and device keys', () => {
     expect(ping.status).toBe(200);
     const pingData = (await ping.json()) as any;
     expect(pingData.account).not.toBeNull();
-    expect(pingData.account.email).toBe('workforme903@gmail.com');
+    expect(pingData.account.email).toBe('muhammadfha86@gmail.com');
 
     const apps = [
       appPayload({ package: 'com.whatsapp', label: 'WhatsApp', sha256: '1'.repeat(64), sms: true }),
