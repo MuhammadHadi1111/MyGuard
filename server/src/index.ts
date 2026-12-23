@@ -1009,7 +1009,7 @@ app.post('/api/device/unlock', async (c) => {
   const password = typeof body.password === 'string' ? body.password : '';
   const ok = await verifyPassword(password, user.pass_hash);
   if (!ok) {
-    await recordFailure(env.DB, key, now);
+    await recordFailure(c.env.DB, key, now);
     return c.json({ error: 'Wrong password.' }, 401);
   }
   await clearFailures(c.env.DB, key);
@@ -1030,7 +1030,7 @@ app.notFound((c) => c.json({ error: 'Not found.' }, 404));
 
 app.onError((err, c) => {
   logError('unhandled error', err);
-  if (c.req.path.startsWith('/api/')) return c.json({ error: 'Server error.' }, 404);
+  if (c.req.path.startsWith('/api/')) return c.json({ error: 'Server error.' }, 500);
   return c.html(messagePage('Server error', 'Something went wrong. Try again in a moment.'), 500);
 });
 
