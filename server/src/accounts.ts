@@ -103,6 +103,16 @@ export async function getUser(db: D1Database, id: number): Promise<UserRow | nul
   return db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRow>();
 }
 
+/** Look up a user row by email (or username for old rows with no email). */
+export async function getUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {
+  const mail = normalizeEmail(email);
+  if (!mail) return null;
+  return db
+    .prepare('SELECT * FROM users WHERE (email IS NOT NULL AND lower(email) = ?1) OR (email IS NULL AND lower(username) = ?1)')
+    .bind(mail)
+    .first<UserRow>();
+}
+
 /** Create a normal user account by email. No self sign up: only the admin panel calls this. */
 export async function createUser(db: D1Database, email: string, password: string, now: number): Promise<number> {
   const mail = normalizeEmail(email);
@@ -287,7 +297,7 @@ export async function createPairing(
   userId: number | null,
   now: number,
 ): Promise<{ deviceId: number; code: string; expiresAt: number }> {
-  const code = makePairCode();
+  const code = makeDeviceKey();
   const hash = await sha256Hex(normalizePairCode(code));
   const main = await nextMainFlag(db);
   const expiresAt = now + PAIR_TTL_MS;
@@ -424,8 +434,8 @@ export function deviceProblems(device: DeviceRow, now: number, latestVersion: st
     if (age > NOT_RUNNING_MS) {
       out.push({
         code: 'app_not_running',
-        text: `The app has not checked in for ${fmtDuration(age)}. The app may not be running.`,
-        hint: 'Open MyGuard on that phone. Allow auto-launch and background activity for MyGuard in the phone settings, then tap "Scan now".',
+        text: `The app has not checked in for ${fmtDuration(age)}.`,
+        hint: 'Open MyGuard on that phone and tap "Scan now". The alarm is set again.',
       });
     }
     if (age > OFFLINE_MS) {
