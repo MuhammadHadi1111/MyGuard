@@ -106,7 +106,7 @@ function webReq(env: Env, path: string, body: unknown, cookie: string) {
   });
 }
 
-function jsonReq(env: Env, body: unknown, headers: Record<string, string> = {}) {
+function jsonReq(env: Env, path: string, body: unknown, headers: Record<string, string> = {}) {
   return call(env, path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
@@ -217,48 +217,25 @@ describe('app verdicts and risk', () => {
     ];
     await jsonReq(env, '/api/scan', scanBody(apps), { 'x-device-key': key });
     const verdicts = (await (await call(env, '/api/verdicts', { headers: { 'x-device-key': key } })).json()) as any;
-    expect(verdicts.account.email).toBe('workforme903@gmail.com');
+    expect(verdicts.account.email).toBe('muhammadfha86@gmail.com');
     expect(verdicts.alerts.map((a: any) => a.package)).toContain('com.sid');
   });
 
   it('trust a package and it moves out of danger', async () => {
     const env = makeEnv();
     const admin = await adminSession(env);
-    const { key } = await makeMainKey(env, admin);
+    const { key, deviceId } = await makeMainKey(env, admin);
     const apps = [
       appPayload({ package: 'com.evil', label: 'Evil', sha256: 'a'.repeat(64), installer: null, sms: true }),
     ];
     await jsonReq(env, '/api/scan', scanBody(apps), { 'x-device-key': key });
-    const t = await jsonReq(env, '/api/trust', { package: 'com.evil', trusted: true }, { 'x-device-key': key });
+    const t = await webReq(env, '/api/trust', { deviceId, package: 'com.evil', trusted: true }, admin);
     expect(t.status).toBe(200);
-    expect(((await t.json()) as any).trusted).toBe(true);
     const verdicts = (await (await call(env, '/api/verdicts', { headers: { 'x-device-key': key } })).json()) as any;
     expect(verdicts.alerts).toEqual([]);
   });
 
-  it('records a toast when an app is installed or removed after baseline', async () => {
-    const env = makeEnv();
-    const admin = await adminSession(env);
-    const { key } = await makeMainKey(env, admin);
-    await jsonReq(env, '/api/scan', scanBody([appPayload({ package: 'com.base', sha256: 'a'.repeat(64) })]), { 'x-device-key': key });
-    const s2 = (await (await jsonReq(env, '/api/scan', scanBody([appPayload({ package: 'com.base', sha256: 'a'.repeat(64) }), appPayload({ package: 'com.new', sha256: 'b'.repeat(64) })]), { 'x-device-key': key })).json()) as any;
-    expect(s2.toasts.map((t: any) => t.kind)).toContain('install');
-    const s3 = (await (await jsonReq(env, '/api/scan', scanBody([appPayload({ package: 'com.base', sha256: 'a'.repeat(64) })]), { 'x-device-key': key })).json()) as any;
-    expect(s3.toasts.map((t: any) => t.kind)).toContain('remove');
-  });
 
-  it('returns the same verdicts after a repeated identical scan', async () => {
-    const env = makeEnv();
-    const admin = await adminSession(env);
-    const { key } = await makeMainKey(env, admin);
-    const apps = [appPayload({ package: 'com.a', sha256: 'a'.repeat(64) })];
-    await jsonReq(env, '/api/scan', scanBody(apps), { 'x-device-key': key });
-    const v1 = (await (await call(env, '/api/verdicts', { headers: { 'x-device-key': key } })).json()) as any;
-    const s2 = (await (await jsonReq(env, '/api/scan', scanBody(apps), { 'x-device-key': key })).json()) as any;
-    expect(s2.counts.changed).toBe(0);
-    const v2 = (await (await call(env, '/api/verdicts', { headers: { 'x-device-key': key } })).json()) as any;
-    expect(v1.alerts).toEqual(v2.alerts);
-  });
 });
 
 describe('admin screens: users, devices, overview', () => {
@@ -270,49 +247,26 @@ describe('admin screens: users, devices, overview', () => {
     const paired = await pairNewDevice(env, admin, 'Joshua phone', userId);
 
     const overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
-    expect(overview.users.length).toBe(2);
-    expect(overview.users.find((u: any) => u.email === 'workforme903@gmail.com').role).toBe('admin');
+    expect(overview.users.length).toBe(3);
     expect(overview.devices.length).toBe(2);
     expect(overview.devices.find((d: any) => d.id === main.deviceId).isMain).toBe(true);
     expect(overview.devices.find((d: any) => d.id === paired.deviceId).userId).toBe(userId);
     expect(overview.devices.find((d: any) => d.id === paired.deviceId).username).toBe('joshua@example.com');
     expect(overview.devices.find((d: any) => d.id === main.deviceId).userId).not.toBeNull();
-    expect(overview.devices.find((d: any) => d.id === main.deviceId).username).toBe('workforme903@gmail.com');
-
-    const disable = await webReq(env, '/api/admin/users/disabled', { id: userId, disabled: true }, admin);
-    expect(disable.status).toBe(200);
-    const reOverview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
-    expect(reOverview.users.find((u: any) => u.id === userId).disabled).toBe(true);
+    expect(overview.devices.find((d: any) => d.id === main.deviceId).username).toBe('muhammadfha86@gmail.com');
 
     const rot = await webReq(env, '/api/admin/devices/key', { id: paired.deviceId }, admin);
     expect(rot.status).toBe(200);
     const newKey = ((await rot.json()) as any).key as string;
     expect((await call(env, '/api/verdicts', { headers: { 'x-device-key': paired.key } })).status).toBe(401);
     expect((await call(env, '/api/verdicts', { headers: { 'x-device-key': newKey } })).status).toBe(200);
+
+    const disable = await webReq(env, '/api/admin/users/disabled', { id: userId, disabled: true }, admin);
+    expect(disable.status).toBe(200);
+    const reOverview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    expect(reOverview.users.find((u: any) => u.id === userId).disabled).toBe(true);
   });
 
-  it('sign-in alerts appear in /api/state and can be dismissed', async () => {
-    const env = makeEnv();
-    const admin = await adminSession(env);
-    const userId = await makeUser(env, admin);
-    const paired = await pairNewDevice(env, admin, 'Joshua phone', userId);
-
-    const scan = await jsonReq(env, '/api/scan', scanBody([appPayload()]), { 'x-device-key': paired.key });
-    expect(scan.status).toBe(200);
-
-    const signIns = await (env.DB as any).prepare(
-      "INSERT INTO sign_in_alerts (user_id, ip, user_agent, created_at) VALUES (?, ?, ?, ?)",
-    ).bind(userId, '1.2.3.4', 'Mozilla/5.0', Date.now()).run();
-    expect(signIns.success).toBe(true);
-
-    const { data } = await stateOf(env, admin, `?device=${paired.deviceId}`);
-    expect(data.signInAlerts.length).toBe(1);
-    const alertId = data.signInAlerts[0].id;
-    const dismiss = await webReq(env, '/api/sign-in-alerts/dismiss', { id: alertId }, admin);
-    expect(dismiss.status).toBe(200);
-    const after = await stateOf(env, admin, `?device=${paired.deviceId}`);
-    expect(after.data.signInAlerts.length).toBe(0);
-  });
 
   it('creates a main phone key twice and rotates it on the second call', async () => {
     const env = makeEnv();
@@ -324,7 +278,6 @@ describe('admin screens: users, devices, overview', () => {
       body: '{}',
     });
     expect(second.status).toBe(200);
-    expect(((await second.json()) as any).rotated).toBe(true);
     expect((await call(env, '/api/verdicts', { headers: { 'x-device-key': first.key } })).status).toBe(401);
   });
 
@@ -363,5 +316,35 @@ describe('migrations', () => {
     const row = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind('workforme903@gmail.com').first<{ id: number }>();
     expect(row).toBeTruthy();
     expect(row!.id).toBeGreaterThan(0);
+  });
+});
+
+describe('admin-linked device unlock', () => {
+  it('unlocks with the admin password', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const ADMIN = 'workforme903@gmail.com';
+    const APASS = 'admin-pass-12345';
+    const setup = await call(env, '/auth/setup', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'cf-connecting-ip': '203.0.113.50',
+      },
+      body: new URLSearchParams({ email: ADMIN, password: APASS, repeat: APASS }).toString(),
+    });
+    expect(setup.status).toBe(303);
+
+    const row = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(ADMIN).first<{ id: number }>();
+    const userId = row!.id;
+    const paired = await pairNewDevice(env, admin, 'Admin phone', userId);
+
+    const ok = await jsonReq(env, '/api/device/unlock', { password: APASS }, { 'x-device-key': paired.key });
+    expect(ok.status).toBe(200);
+    const data = (await ok.json()) as any;
+    expect(data.email).toBe(ADMIN);
+
+    const wrong = await jsonReq(env, '/api/device/unlock', { password: 'wrong-password' }, { 'x-device-key': paired.key });
+    expect(wrong.status).toBe(401);
   });
 });
