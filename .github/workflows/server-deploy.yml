@@ -1,5 +1,25 @@
 name: Deploy server (optional, Cloudflare Workers)
 
+# Optional. Deploy the server from GitHub (for example from the GitHub app on
+# a phone) instead of running `wrangler deploy` on a computer.
+#
+# This workflow runs ONLY when you start it by hand:
+#   Actions -> Deploy server (optional, Cloudflare Workers) -> Run workflow
+# A normal push does not start it, so the repo stays green without the
+# Cloudflare secrets.
+#
+# Before the first run, add these repository secrets
+# (GitHub > Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN  - token with "Edit Cloudflare Workers" + D1 edit access
+#   CLOUDFLARE_ACCOUNT_ID - your Cloudflare account id
+#   D1_DATABASE_ID        - the id of the "myguard-db" D1 database
+# When a secret is missing, the run stops early and logs a clear skip line.
+#
+# Server settings (ALLOWED_EMAIL, ALLOWED_EMAIL_2, GITHUB_CLIENT_ID,
+# GITHUB_CLIENT_SECRET, SESSION_SECRET, VT_API_KEY, and optional
+# GROQ_API_KEY / GEMINI_API_KEY) are Worker secrets. Set them once in the
+# Cloudflare dashboard. They are not needed here.
+
 on:
   workflow_dispatch:
 
@@ -45,10 +65,12 @@ jobs:
         working-directory: server
         run: npm install --no-audit --no-fund
 
-      - name: Type check the server
+      - name: Type check and test the server
         if: steps.check.outputs.run == 'true'
         working-directory: server
-        run: npx tsc --noEmit
+        run: |
+          npx tsc --noEmit
+          npx vitest run
 
       - name: Put the real D1 database id into wrangler.toml
         if: steps.check.outputs.run == 'true'
