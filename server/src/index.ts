@@ -678,7 +678,7 @@ app.post('/api/device-key', async (c) => {
   await bumpVersion(c.env.DB);
   c.header('Cache-Control', 'no-store');
   // The key is shown one time. Only its hash is stored.
-  return c.json({ ok: true, key, deviceId: device.id, version: await getVersion(c.env.DB) });
+  return c.json({ ok: true, key, device.id, version: await getVersion(c.env.DB) });
 });
 
 app.get('/api/scans/:id', async (c) => {
@@ -754,7 +754,7 @@ app.post('/api/admin/alerts/decide', async (c) => {
   if (!decision || !Number.isInteger(id) || id <= 0) {
     return c.json({ error: 'Send an alert id and accept: true or false.' }, 400);
   }
-  const res = await decideSignInAlert(env.DB, id, decision, Date.now());
+  const res = await decideSignInAlert(c.env.DB, id, decision, Date.now());
   if (!res.ok) return c.json({ error: res.error ?? 'Could not do it.' }, 400);
   await bumpVersion(c.env.DB);
   return c.json({ ok: true });
