@@ -7,10 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Put back the test file
         run: |
-          curl -sS -o server/test/api.test.ts "https://temp.4d4f16c61d89ec64e760039c4ec50717.r2.cloudflarestorage.com/project_scope/ok_bkBnOA7zWt4E/pr_HH0KLGeox_X0/files/hsjc54nn6s7x.ts?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Content-Sha256=UNSIGNED-PAYLOAD&X-Amz-Credential=7685aa30fee07632b83ea58979a398d0%2F20261223%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261223T163545Z&X-Amz-Expires=3600&X-Amz-Signature=92f7909e6839e3ad9d16242b8039bdc106cb63636d4ed44caf08f4d77781b2266X-Amz-SignedHeaders=host&x-id=GetObject"
+          git show c61afe297b3d4ebbfdccc9e3cb43add0fd95c645:server/test/api.test.ts > server/test/api.test.ts
           wc -c server/test/api.test.ts
+          head -2 server/test/api.test.ts
       - name: Commit and push
         run: |
           git config user.name "Muhammad Hadi"
