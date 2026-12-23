@@ -16,66 +16,8 @@ jobs:
           node-version: '22'
       - name: patch index.ts
         run: |
-          python3 - <<'PY'
-          p = 'server/src/index.ts'
-          s = open(p).read()
-          old = """  const user = await getUser(c.env.DB, device.user_id);
-  if (!user || user.disabled === 1) {
-    return c.json({ error: 'This account is disabled. Ask the admin.' }, 403);
-  }
-  const body = await jsonBody(c);
-  const password = typeof body.password === 'string' ? body.password : '';
-  let ok = false;
-  if (isAdminEmail(c.env, email)) {
-    const rec = await getAdminPassword(c.env.DB, email);
-    if (rec) ok = await verifyPassword(password, rec.pass_hash);
-  } else {
-    ok = await verifyPassword(password, user.pass_hash);
-  }
-  if (!ok) {
-    await recordFailure(c.env.DB, key, now);
-    return c.json({ error: 'Wrong password.' }, 401);
-  }
-"""
-          if old in s:
-              print('already patched')
-              raise SystemExit(0)
-          old2 = """  const user = await getUser(c.env.DB, device.user_id);
-  if (!user || user.disabled === 1) {
-    return c.json({ error: 'This account is disabled. Ask the admin.' }, 403);
-  }
-  const body = await jsonBody(c);
-  const password = typeof body.password === 'string' ? body.password : '';
-  const ok = await verifyPassword(password, user.pass_hash);
-  if (!ok) {
-    await recordFailure(c.env.DB, key, now);
-    return c.json({ error: 'Wrong password.' }, 401);
-  }
-"""
-          new = """  const user = await getUser(c.env.DB, device.user_id);
-  if (!user || user.disabled === 1) {
-    return c.json({ error: 'This account is disabled. Ask the admin.' }, 403);
-  }
-  const email = userEmail(user);
-  const body = await jsonBody(c);
-  const password = typeof body.password === 'string' ? body.password : '';
-  let ok = false;
-  if (isAdminEmail(c.env, email)) {
-    const rec = await getAdminPassword(c.env.DB, email);
-    if (rec) ok = await verifyPassword(password, rec.pass_hash);
-  } else {
-    ok = await verifyPassword(password, user.pass_hash);
-  }
-  if (!ok) {
-    await recordFailure(c.env.DB, key, now);
-    return c.json({ error: 'Wrong password.' }, 401);
-  }
-"""
-          assert old2 in s, 'original snippet not found'
-          s = s.replace(old2, new, 1)
-          open(p, 'w').write(s)
-          print('patched')
-          PY
+          echo 'aW1wb3J0IHJlCnA9J3NlcnZlci9zcmMvaW5kZXgudHMnCnM9b3BlbihwKS5yZWFkKCkKb2xkMj0iIiIgIGNvbnN0IHVzZXIgPSBhd2FpdCBnZXRVc2VyKGMuZW52LkRCLCBkZXZpY2UudXNlcl9pZCk7CiAgaWYgKCF1c2VyIHx8IHVzZXIuZGlzYWJsZWQgPT09IDEpIHsKICAgIHJldHVybiBjLmpzb24oeyBlcnJvcjogJ1RoaXMgYWNjb3VudCBpcyBkaXNhYmxlZC4gQXNrIHRoZSBhZG1pbi4nIH0sIDQwMyk7CiAgfQogIGNvbnN0IGJvZHkgPSBhd2FpdCBqc29uQm9keShjKTsKICBjb25zdCBwYXNzd29yZCA9IHR5cGVvZiBib2R5LnBhc3N3b3JkID09PSAnc3RyaW5nJyA/IGJvZHkucGFzc3dvcmQgOiAnJzsKICBjb25zdCBvayA9IGF3YWl0IHZlcmlmeVBhc3N3b3JkKHBhc3N3b3JkLCB1c2VyLnBhc3NfaGFzaCk7CiAgaWYgKCFvaykgewogICAgYXdhaXQgcmVjb3JkRmFpbHVyZShjLmVudi5EQiwga2V5LCBub3cpOwogICAgcmV0dXJuIGMuanNvbih7IGVycm9yOiAnV3JvbmcgcGFzc3dvcmQuJyB9LCA0MDEpOwogIH0KIiIiCm5ldz0iIiIgIGNvbnN0IHVzZXIgPSBhd2FpdCBnZXRVc2VyKGMuZW52LkRCLCBkZXZpY2UudXNlcl9pZCk7CiAgaWYgKCF1c2VyIHx8IHVzZXIuZGlzYWJsZWQgPT09IDEpIHsKICAgIHJldHVybiBjLmpzb24oeyBlcnJvcjogJ1RoaXMgYWNjb3VudCBpcyBkaXNhYmxlZC4gQXNrIHRoZSBhZG1pbi4nIH0sIDQwMyk7CiAgfQogIGNvbnN0IGVtYWlsID0gdXNlckVtYWlsKHVzZXIpOwogIGNvbnN0IGJvZHkgPSBhd2FpdCBqc29uQm9keShjKTsKICBjb25zdCBwYXNzd29yZCA9IHR5cGVvZiBib2R5LnBhc3N3b3JkID09PSAnc3RyaW5nJyA/IGJvZHkucGFzc3dvcmQgOiAnJzsKICBsZXQgb2sgPSBmYWxzZTsKICBpZiAoaXNBZG1pbkVtYWlsKGMuZW52LCBlbWFpbCkpIHsKICAgIGNvbnN0IHJlYyA9IGF3YWl0IGdldEFkbWluUGFzc3dvcmQoYy5lbnYuREIsIGVtYWlsKTsKICAgIGlmIChyZWMpIG9rID0gYXdhaXQgdmVyaWZ5UGFzc3dvcmQocGFzc3dvcmQsIHJlYy5wYXNzX2hhc2gpOwogIH0gZWxzZSB7CiAgICBvayA9IGF3YWl0IHZlcmlmeVBhc3N3b3JkKHBhc3N3b3JkLCB1c2VyLnBhc3NfaGFzaCk7CiAgfQogIGlmICghb2spIHsKICAgIGF3YWl0IHJlY29yZEZhaWx1cmUoYy5lbnYuREIsIGtleSwgbm93KTsKICAgIHJldHVybiBjLmpzb24oeyBlcnJvcjogJ1dyb25nIHBhc3N3b3JkLicgfSwgNDAxKTsKICB9CiIiIgphc3NlcnQgb2xkMiBpbiBzLCAnb3JpZ2luYWwgc25pcHBldCBub3QgZm91bmQnCnM9cy5yZXBsYWNlKG9sZDIsbmV3LDEpCm9wZW4ocCwndycpLndyaXRlKHMpCnByaW50KCdwYXRjaGVkJykK' | base64 -d > patch.py
+          python3 patch.py
       - name: install
         working-directory: server
         run: npm install --no-audit --no-fund
