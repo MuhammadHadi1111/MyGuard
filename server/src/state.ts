@@ -752,12 +752,12 @@ export async function getScanDetail(env: Env, deviceId: number, scanId: number) 
       pending_n: number;
     }>();
   if (!scan) return null;
-  const packages = await db
+  const rows = await db
     .prepare('SELECT package FROM scan_apps WHERE scan_id = ?')
     .bind(scanId)
-    .first<{ package: string }>();
+    .all<{ package: string }>();
   const set = await loadVerdicts(env, deviceId, isVtConfigured(env), true);
-  const wanted = new Set((packages ? [packages.package] : []).map((p) => p));
+  const wanted = new Set((rows.results ?? []).map((r) => r.package));
   const apps = set.apps.filter((a) => wanted.has(a.package));
   return {
     scan: {
