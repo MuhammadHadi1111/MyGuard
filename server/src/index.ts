@@ -529,9 +529,12 @@ app.get('/auth/callback', async (c) => {
 });
 
 app.post('/logout', (c) => {
-  if (!formPostAllowed(c)) {
-    return c.html(messagePage('Blocked', 'The request must come from the MyGuard page.'), 403);
-  }
+  // Logging out is harmless from anywhere, so the Origin check does not apply here.
+  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  return c.redirect('/login', 303);
+});
+
+app.get('/logout', (c) => {
   deleteCookie(c, SESSION_COOKIE, { path: '/' });
   return c.redirect('/login', 303);
 });
