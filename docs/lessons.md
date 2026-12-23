@@ -224,3 +224,9 @@ This file lists every real failure found while building MyGuard, and what was do
 - **Uneven rate limiting:** `/auth/setup` recorded failures only under the IP key on a bad email, and cleared only the email key on success. It now records and clears both the IP and email keys, and checks both before running, matching `/auth/login`. The disabled-user path in `/auth/login` now records the email key too.
 - **Test label:** the test "rate limits by username across different IP addresses" was renamed to "rate limits by email across different IP addresses" to match what it checks.
 - **Result:** `npx tsc --noEmit` clean, `npx vitest run` 5 files / 88 tests passed, Android `assembleDebug` + `lintDebug` clean. No test files or helper files were deleted: all five test files and d1.ts are still imported and still matter.
+
+## 42. Logout blocked on old cached pages
+
+- **Cause:** `POST /logout` ran `formPostAllowed(c)`, which refuses the request when the `Origin` header does not match the current host. That happens with an old cached page, a WebView, or a form sent from a slightly different address, so the user saw "Blocked: The request must come from the MyGuard page." and stayed signed in.
+- **Fix:** `POST /logout` now always clears the session cookie and redirects to `/login`, whatever the `Origin` header says. A logout is harmless from anywhere, so the Origin check does not apply to it. The other CSRF guards stay as they are. `GET /logout` now does the same, so opening `/logout` in the address bar or a link also signs the person out. Test: a `POST /logout` with a mismatched Origin clears the session and redirects to `/login`, and `GET /logout` does the same.
+- **Result:** `npx tsc --noEmit` clean, `npx vitest run` 5 files / 89 tests passed.
