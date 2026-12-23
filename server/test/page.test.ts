@@ -32,14 +32,21 @@ describe('web pages', () => {
     expect(html).toContain('data-tab="help"');
   });
 
-  it('the login page has GitHub and username/password options and shows errors', () => {
-    const html = loginPage({ github: true, error: 'bad' });
-    expect(html).toContain('Sign in with GitHub');
+  it('the login page shows only the username/password form and no GitHub admin sign-in', () => {
+    const html = loginPage({ error: 'bad' });
+    expect(html.toLowerCase()).not.toContain('github');
+    expect(html).not.toContain('/auth/github');
+    expect(html).not.toContain('not set up');
+    expect(html).not.toContain('admin email');
+    expect(html).toContain('name="username"');
+    expect(html).toContain('name="password"');
     expect(html).toContain('/auth/login');
     expect(html).toContain('Wrong username or password.');
-    const noGithub = loginPage({ github: false, error: null });
-    expect(noGithub).not.toContain('/auth/github');
-    expect(noGithub).toContain('not set up yet');
+    expect(html).toContain('No self sign up. User accounts are made by an admin in the admin panel.');
+    const plain = loginPage({ error: null });
+    expect(plain.toLowerCase()).not.toContain('github');
+    expect(plain).not.toContain('/auth/github');
+    expect(plain).not.toContain('Login failed');
     expect(messagePage('Title', '<bad>')).toContain('&lt;bad&gt;');
   });
 });

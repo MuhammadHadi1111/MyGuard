@@ -69,8 +69,6 @@ footer{font-size:12px;color:var(--muted);text-align:center;padding:0 12px}
 .login{max-width:420px;margin:8vh auto;padding:0 16px}
 .login .card{padding:22px}
 .login h1{margin:0 0 4px;font-size:24px}
-.sep{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px;margin:14px 0}
-.sep:before,.sep:after{content:"";flex:1;height:1px;background:var(--line)}
 `;
 
 const APP_JS = `
@@ -797,7 +795,9 @@ const LOGIN_ERRORS: Record<string, string> = {
   disabled: 'This account is disabled. Ask the admin.',
 };
 
-export function loginPage(opts: { github: boolean; error?: string | null }): string {
+// The public login page shows only the username and password form. Admin sign-in
+// with GitHub stays at /auth/github (opened directly by the owner, never linked here).
+export function loginPage(opts: { error?: string | null }): string {
   const err = opts.error ? LOGIN_ERRORS[opts.error] ?? 'Login failed. Try again.' : '';
   return `<!doctype html>
 <html lang="en">
@@ -813,18 +813,12 @@ export function loginPage(opts: { github: boolean; error?: string | null }): str
     <h1>MyGuard</h1>
     <p class="muted">Private security checker for your phones.</p>
     ${err ? `<p class="note warn">${escapeHtml(err)}</p>` : ''}
-    ${
-      opts.github
-        ? `<a class="btn primary block" href="/auth/github">Sign in with GitHub (admin)</a>
-    <div class="sep">or user account</div>`
-        : `<p class="note warn">GitHub admin login is not set up yet. The owner must set GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and SESSION_SECRET on the server. User accounts work below.</p>`
-    }
     <form method="post" action="/auth/login" autocomplete="on">
       <input type="text" name="username" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
       <button class="btn block" type="submit">Sign in</button>
     </form>
-    <p class="muted small">No self sign up. User accounts are made by an admin in the admin panel. Admins sign in with one of the two admin email addresses.</p>
+    <p class="muted small">No self sign up. User accounts are made by an admin in the admin panel.</p>
   </div>
 </div>
 </body>
