@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { hashPassword } from '../src/auth';
 import app from '../src/index';
 import type { Env } from '../src/types';
 import { makeDb } from './d1';
@@ -77,16 +78,20 @@ async function adminSession(env: Env, email = 'workforme903@gmail.com'): Promise
   return session!;
 }
 
-function formLogin(env: Env, username: string, password: string, ip = '203.0.113.5') {
+function formLogin(env: Env, email: string, password: string, ip = '203.0.113.5') {
   return call(env, '/auth/login', {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': ip },
-    body: new URLSearchParams({ username, password }).toString(),
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      'cf-connecting-ip': ip,
+      'user-agent': 'Mozilla/5.0 (Linux; Android 15; Pixel) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+    },
+    body: new URLSearchParams({ email, password }).toString(),
   });
 }
 
-async function userSession(env: Env, username: string, password: string): Promise<string> {
-  const res = await formLogin(env, username, password);
+async function userSession(env: Env, email: string, password: string): Promise<string> {
+  const res = await formLogin(env, email, password);
   expect(res.status).toBe(303);
   expect(res.headers.get('location')).toBe('/app');
   const session = cookieFrom(res, 'mg_session');
@@ -110,8 +115,8 @@ function jsonReq(env: Env, path: string, body: unknown, headers: Record<string, 
   });
 }
 
-async function makeUser(env: Env, admin: string, username = 'joshua', password = 'joshua-pass-1') {
-  const res = await webReq(env, '/api/admin/users', { username, password }, admin);
+async function makeUser(env: Env, admin: string, email = 'joshua@example.com', password = 'joshua-pass-1') {
+  const res = await webReq(env, '/api/admin/users', { email, password }, admin);
   expect(res.status).toBe(200);
   return ((await res.json()) as { id: number }).id;
 }
@@ -212,7 +217,7 @@ describe('login wall and roles', () => {
     const html = await loginPage.text();
     expect(html.toLowerCase()).not.toContain('github');
     expect(html).not.toContain('/auth/github');
-    expect(html).toContain('name="username"');
+    expect(html).toContain('name="email"');
     expect(html).toContain('name="password"');
     expect(html).toContain('No self sign up');
 
@@ -269,16 +274,16 @@ describe('login wall and roles', () => {
     expect(bad.status).toBe(400);
   });
 
-  it('admin creates a user; the user signs in with username and password', async () => {
+  it('admin creates a user by email; the user signs in with email and password', async () => {
     const env = makeEnv();
     const admin = await adminSession(env);
-    const id = await makeUser(env, admin, 'joshua', 'joshua-pass-1');
+    const id = await makeUser(env, admin, 'joshua@example.com', 'joshua-pass-1');
     expect(id).toBeGreaterThan(0);
 
-    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const user = await userSession(env, 'joshua@example.com', 'joshua-pass-1');
     const { data } = await stateOf(env, user);
     expect(data.role).toBe('user');
-    expect(data.signedInAs).toBe('joshua');
+    expect(data.signedInAs).toBe('joshua@example.com');
 
     // Admin-only pages and APIs are blocked for a normal user.
     for (const path of ['/api/admin/overview']) {
@@ -304,7 +309,7 @@ describe('login wall and roles', () => {
     const env = makeEnv();
     const admin = await adminSession(env);
     await makeUser(env, admin);
-    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const user = await userSession(env, 'joshua@example.com', 'joshua-pass-1');
     const [payload, sig] = user.split('.');
     const obj = JSON.parse(atob(payload));
     const forged = `${btoa(JSON.stringify({ ...obj, r: 'admin', e: 'workforme903@gmail.com' }))}.${sig}`;
@@ -318,7 +323,7 @@ describe('login wall and roles', () => {
     const html = await loginPage.text();
     expect(html.toLowerCase()).not.toContain('github');
     expect(html).not.toContain('not set up');
-    expect(html).toContain('name="username"');
+    expect(html).toContain('name="email"');
     const start = await call(env, '/auth/github');
     expect(start.status).toBe(503);
   });
@@ -353,7 +358,7 @@ describe('passwords: wrong password, rate limit, disabled user, reset', () => {
     const env = makeEnv();
     const admin = await adminSession(env);
     await makeUser(env, admin);
-    const res = await formLogin(env, 'joshua', 'wrong-password');
+    const res = await formLogin(env, 'joshua@example.com', 'wrong-password');
     expect(res.status).toBe(303);
     expect(res.headers.get('location')).toBe('/login?e=bad');
     expect(cookieFrom(res, 'mg_session')).toBeNull();
@@ -366,10 +371,10 @@ describe('passwords: wrong password, rate limit, disabled user, reset', () => {
     const admin = await adminSession(env);
     await makeUser(env, admin);
     for (let i = 0; i < 10; i++) {
-      const res = await formLogin(env, 'joshua', 'wrong-password', '203.0.113.9');
+      const res = await formLogin(env, 'joshua@example.com', 'wrong-password', '203.0.113.9');
       expect(res.headers.get('location')).toBe('/login?e=bad');
     }
-    const blocked = await formLogin(env, 'joshua', 'joshua-pass-1', '203.0.113.9');
+    const blocked = await formLogin(env, 'joshua@example.com', 'joshua-pass-1', '203.0.113.9');
     expect(blocked.headers.get('location')).toBe('/login?e=rate');
     expect(cookieFrom(blocked, 'mg_session')).toBeNull();
   });
@@ -378,11 +383,11 @@ describe('passwords: wrong password, rate limit, disabled user, reset', () => {
     const env = makeEnv();
     const admin = await adminSession(env);
     await makeUser(env, admin);
-    for (let i = 0; i < 6; i++) await formLogin(env, 'joshua', 'wrong-password', '203.0.113.10');
-    const good = await formLogin(env, 'joshua', 'joshua-pass-1', '203.0.113.10');
+    for (let i = 0; i < 6; i++) await formLogin(env, 'joshua@example.com', 'wrong-password', '203.0.113.10');
+    const good = await formLogin(env, 'joshua@example.com', 'joshua-pass-1', '203.0.113.10');
     expect(good.headers.get('location')).toBe('/app');
-    for (let i = 0; i < 6; i++) await formLogin(env, 'joshua', 'wrong-password', '203.0.113.10');
-    const again = await formLogin(env, 'joshua', 'joshua-pass-1', '203.0.113.10');
+    for (let i = 0; i < 6; i++) await formLogin(env, 'joshua@example.com', 'wrong-password', '203.0.113.10');
+    const again = await formLogin(env, 'joshua@example.com', 'joshua-pass-1', '203.0.113.10');
     expect(again.headers.get('location')).toBe('/app');
   });
 
@@ -390,7 +395,7 @@ describe('passwords: wrong password, rate limit, disabled user, reset', () => {
     const env = makeEnv();
     const admin = await adminSession(env);
     const id = await makeUser(env, admin);
-    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const user = await userSession(env, 'joshua@example.com', 'joshua-pass-1');
     const paired = await pairNewDevice(env, admin, 'Joshua phone', id);
     const scan = await jsonReq(env, '/api/scan', scanBody([appPayload()]), { 'x-device-key': paired.key });
     expect(scan.status).toBe(200);
@@ -398,7 +403,7 @@ describe('passwords: wrong password, rate limit, disabled user, reset', () => {
     const off = await webReq(env, '/api/admin/users/disabled', { id, disabled: true }, admin);
     expect(off.status).toBe(200);
 
-    const login = await formLogin(env, 'joshua', 'joshua-pass-1');
+    const login = await formLogin(env, 'joshua@example.com', 'joshua-pass-1');
     expect(login.headers.get('location')).toBe('/login?e=disabled');
     expect(cookieFrom(login, 'mg_session')).toBeNull();
 
@@ -418,7 +423,7 @@ describe('passwords: wrong password, rate limit, disabled user, reset', () => {
     const env = makeEnv();
     const admin = await adminSession(env);
     const id = await makeUser(env, admin);
-    const oldSession = await userSession(env, 'joshua', 'joshua-pass-1');
+    const oldSession = await userSession(env, 'joshua@example.com', 'joshua-pass-1');
 
     const reset = await webReq(env, '/api/admin/users/password', { id, password: 'new-pass-456' }, admin);
     expect(reset.status).toBe(200);
@@ -426,31 +431,31 @@ describe('passwords: wrong password, rate limit, disabled user, reset', () => {
     const oldState = await call(env, '/api/state', { headers: { cookie: `mg_session=${oldSession}` } });
     expect(oldState.status).toBe(401);
 
-    const oldLogin = await formLogin(env, 'joshua', 'joshua-pass-1');
+    const oldLogin = await formLogin(env, 'joshua@example.com', 'joshua-pass-1');
     expect(oldLogin.headers.get('location')).toBe('/login?e=bad');
 
-    const newSession = await userSession(env, 'joshua', 'new-pass-456');
+    const newSession = await userSession(env, 'joshua@example.com', 'new-pass-456');
     const { data } = await stateOf(env, newSession);
-    expect(data.signedInAs).toBe('joshua');
+    expect(data.signedInAs).toBe('joshua@example.com');
 
     const short = await webReq(env, '/api/admin/users/password', { id, password: 'short' }, admin);
     expect(short.status).toBe(400);
   });
 
-  it('rejects weak usernames and passwords and duplicate usernames', async () => {
+  it('rejects weak emails and passwords and duplicate emails', async () => {
     const env = makeEnv();
     const admin = await adminSession(env);
-    expect((await webReq(env, '/api/admin/users', { username: 'a', password: 'long-enough-1' }, admin)).status).toBe(400);
-    expect((await webReq(env, '/api/admin/users', { username: 'joshua', password: 'short' }, admin)).status).toBe(400);
-    await makeUser(env, admin, 'joshua', 'joshua-pass-1');
-    const dup = await webReq(env, '/api/admin/users', { username: 'Joshua', password: 'joshua-pass-2' }, admin);
+    expect((await webReq(env, '/api/admin/users', { email: 'not-an-email', password: 'long-enough-1' }, admin)).status).toBe(400);
+    expect((await webReq(env, '/api/admin/users', { email: 'joshua@example.com', password: 'short' }, admin)).status).toBe(400);
+    await makeUser(env, admin, 'joshua@example.com', 'joshua-pass-1');
+    const dup = await webReq(env, '/api/admin/users', { email: 'Joshua@Example.com', password: 'joshua-pass-2' }, admin);
     expect(dup.status).toBe(400);
   });
 
   it('rejects cross-site POSTs without the x-myguard header', async () => {
     const env = makeEnv();
     const admin = await adminSession(env);
-    const res = await jsonReq(env, '/api/admin/users', { username: 'joshua', password: 'joshua-pass-1' }, {
+    const res = await jsonReq(env, '/api/admin/users', { email: 'joshua@example.com', password: 'joshua-pass-1' }, {
       cookie: `mg_session=${admin}`,
     });
     expect(res.status).toBe(403);
@@ -514,14 +519,14 @@ describe('devices, pairing and device keys', () => {
     expect(ok.status).toBe(200);
     const paired = (await ok.json()) as any;
     expect(paired.key.length).toBeGreaterThanOrEqual(32);
-    expect(paired.account.username).toBe('joshua');
+    expect(paired.account.username).toBe('joshua@example.com');
 
     const reuse = await jsonReq(env, '/api/pair', { code }, { 'cf-connecting-ip': '198.51.100.1' });
     expect(reuse.status).toBe(400);
 
     const ping = await call(env, '/api/verdicts', { headers: { 'x-device-key': paired.key } });
     const pingData = (await ping.json()) as any;
-    expect(pingData.account.username).toBe('joshua');
+    expect(pingData.account.username).toBe('joshua@example.com');
   });
 
   it('a normal user sees only their own device and history; other devices give 404', async () => {
@@ -542,7 +547,7 @@ describe('devices, pairing and device keys', () => {
       'x-device-key': second.key,
     });
 
-    const user = await userSession(env, 'joshua', 'joshua-pass-1');
+    const user = await userSession(env, 'joshua@example.com', 'joshua-pass-1');
     const { data } = await stateOf(env, user);
     expect(data.device.id).toBe(userDevice.deviceId);
     expect(data.devices.map((d: any) => d.id)).toEqual([userDevice.deviceId]);
@@ -756,7 +761,8 @@ describe('app unlock and help chat', () => {
     const ok = await jsonReq(env, '/api/device/unlock', { password: 'joshua-pass-1' }, { 'x-device-key': paired.key });
     expect(ok.status).toBe(200);
     const data = (await ok.json()) as any;
-    expect(data.username).toBe('joshua');
+    expect(data.username).toBe('joshua@example.com');
+    expect(data.email).toBe('joshua@example.com');
     expect(typeof data.token).toBe('string');
 
     for (let i = 0; i < 8; i++) {
@@ -848,7 +854,7 @@ describe('security review', () => {
 
     const id = await makeUser(env, admin);
     expect(id).toBeGreaterThan(0);
-    const login = await formLogin(env, 'joshua', 'joshua-pass-1');
+    const login = await formLogin(env, 'joshua@example.com', 'joshua-pass-1');
     expect(login.status).toBe(303);
     const raw = login.headers.getSetCookie().find((c) => c.startsWith('mg_session='));
     expect(raw).toBeTruthy();
@@ -859,7 +865,7 @@ describe('security review', () => {
     expect(raw).toContain('Path=/');
 
     // Session fixation: a second login gives a different token.
-    const login2 = await formLogin(env, 'joshua', 'joshua-pass-1');
+    const login2 = await formLogin(env, 'joshua@example.com', 'joshua-pass-1');
     const token1 = cookieFrom(login, 'mg_session');
     const token2 = cookieFrom(login2, 'mg_session');
     expect(token1).toBeTruthy();
@@ -905,7 +911,7 @@ describe('security review', () => {
         origin: 'https://evil.example',
         'cf-connecting-ip': '203.0.113.20',
       },
-      body: new URLSearchParams({ username: 'joshua', password: 'joshua-pass-1' }).toString(),
+      body: new URLSearchParams({ email: 'joshua@example.com', password: 'joshua-pass-1' }).toString(),
     });
     expect(cross.status).toBe(403);
     expect(cookieFrom(cross, 'mg_session')).toBeNull();
@@ -917,7 +923,7 @@ describe('security review', () => {
         origin: BASE,
         'cf-connecting-ip': '203.0.113.21',
       },
-      body: new URLSearchParams({ username: 'joshua', password: 'joshua-pass-1' }).toString(),
+      body: new URLSearchParams({ email: 'joshua@example.com', password: 'joshua-pass-1' }).toString(),
     });
     expect(same.status).toBe(303);
     expect(cookieFrom(same, 'mg_session')).toBeTruthy();
@@ -962,29 +968,29 @@ describe('security review', () => {
     const admin = await adminSession(env);
     await makeUser(env, admin);
     for (let i = 0; i < 10; i++) {
-      const res = await formLogin(env, 'joshua', 'wrong-password', `198.51.100.${i + 20}`);
+      const res = await formLogin(env, 'joshua@example.com', 'wrong-password', `198.51.100.${i + 20}`);
       expect(res.headers.get('location')).toBe('/login?e=bad');
     }
-    const blocked = await formLogin(env, 'joshua', 'joshua-pass-1', '198.51.100.99');
+    const blocked = await formLogin(env, 'joshua@example.com', 'joshua-pass-1', '198.51.100.99');
     expect(blocked.headers.get('location')).toBe('/login?e=rate');
     expect(cookieFrom(blocked, 'mg_session')).toBeNull();
     // Another username from those IPs still works once the admin exists.
-    await makeUser(env, admin, 'maria', 'maria-pass-1');
-    const ok = await formLogin(env, 'maria', 'maria-pass-1', '198.51.100.99');
+    await makeUser(env, admin, 'maria@example.com', 'maria-pass-1');
+    const ok = await formLogin(env, 'maria@example.com', 'maria-pass-1', '198.51.100.99');
     expect(ok.headers.get('location')).toBe('/app');
   });
 
   it('never writes passwords or session tokens to the log', async () => {
     const env = makeEnv();
     const admin = await adminSession(env);
-    await makeUser(env, admin, 'joshua', 'joshua-pass-1');
+    await makeUser(env, admin, 'joshua@example.com', 'joshua-pass-1');
     const calls: string[] = [];
     const origLog = console.log;
     const origErr = console.error;
     console.log = (...a: unknown[]) => { calls.push(a.map(String).join(' ')); };
     console.error = (...a: unknown[]) => { calls.push(a.map(String).join(' ')); };
     try {
-      await formLogin(env, 'joshua', 'wrong-Secret-Pass-987', '203.0.113.77');
+      await formLogin(env, 'joshua@example.com', 'wrong-Secret-Pass-987', '203.0.113.77');
       await call(env, '/api/scan', { method: 'POST', headers: { 'x-device-key': 'device-key-secret-1234567890' }, body: '{}' });
       await jsonReq(env, '/api/pair', { code: 'AAAA-BBBB' }, { 'cf-connecting-ip': '203.0.113.78' });
     } finally {
@@ -995,5 +1001,268 @@ describe('security review', () => {
     expect(text).not.toContain('wrong-Secret-Pass-987');
     expect(text).not.toContain('device-key-secret-1234567890');
     expect(text).not.toContain(admin);
+  });
+});
+
+describe('email login, admin passwords and sign-in alerts', () => {
+  const ADMIN = 'workforme903@gmail.com';
+  const ADMIN2 = 'muhammadfha86@gmail.com';
+  const APASS = 'admin-pass-12345';
+
+  function setupAdmin(env: Env, email = ADMIN, password = APASS) {
+    return call(env, '/auth/setup', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'cf-connecting-ip': '203.0.113.50',
+        'user-agent': 'Mozilla/5.0 (Linux; Android 15; Pixel) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+      },
+      body: new URLSearchParams({ email, password, repeat: password }).toString(),
+    });
+  }
+
+  it('only the two admin emails can set a password; 12+ characters; repeat must match', async () => {
+    const env = makeEnv();
+    const other = await setupAdmin(env, 'someone@example.com', 'long-enough-pass-1');
+    expect(other.status).toBe(303);
+    expect(other.headers.get('location')).toBe('/login?e=bad');
+    expect(cookieFrom(other, 'mg_session')).toBeNull();
+    const short = await setupAdmin(env, ADMIN, 'short');
+    expect(short.headers.get('location')).toContain('e=short');
+    const mismatch = await call(env, '/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.51' },
+      body: new URLSearchParams({ email: ADMIN, password: APASS, repeat: 'other-pass-12345' }).toString(),
+    });
+    expect(mismatch.headers.get('location')).toContain('e=mismatch');
+    // No password was set: the login form sends this admin email to the setup step.
+    const login = await formLogin(env, ADMIN, 'anything-123');
+    expect(login.status).toBe(303);
+    expect(login.headers.get('location')).toBe('/login?setup=' + encodeURIComponent(ADMIN));
+    const html = await (await call(env, '/login?setup=' + encodeURIComponent(ADMIN))).text();
+    expect(html).toContain('Set your password');
+    expect(html).toContain('/auth/setup');
+    expect(html).toContain('name="repeat"');
+    expect(html.toLowerCase()).not.toContain('github');
+    expect(html).not.toContain('middleware');
+    const page = await (await call(env, '/login')).text();
+    expect(page).toContain('name="email"');
+    expect(page).toContain('name="password"');
+    expect(page.toLowerCase()).not.toContain('github');
+  });
+
+  it('the first admin password sign in is accepted at once; the next one waits for Accept or Refuse', async () => {
+    const env = makeEnv();
+    const first = await setupAdmin(env);
+    expect(first.status).toBe(303);
+    expect(first.headers.get('location')).toBe('/app');
+    const firstCookie = cookieFrom(first, 'mg_session')!;
+    expect(firstCookie).toBeTruthy();
+    expect((await stateOf(env, firstCookie)).data.role).toBe('admin');
+
+    const second = await formLogin(env, ADMIN, APASS);
+    expect(second.status).toBe(303);
+    expect(second.headers.get('location')).toBe('/app');
+    const pending = cookieFrom(second, 'mg_session')!;
+    expect(pending).toBeTruthy();
+    expect(pending).not.toBe(firstCookie);
+
+    const page = await call(env, '/app', { headers: { cookie: `mg_session=${pending}` } });
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('New sign in to your admin email');
+    expect(html).toContain('Accept');
+    expect(html).toContain('Refuse');
+    expect(html).toContain(ADMIN);
+    expect(html).toContain('203.0.113.5');
+    expect(html).toContain('Chrome on Android');
+    expect(html).not.toContain('data-tab="users"');
+
+    // The pending session cannot use the API.
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${pending}` } })).status).toBe(403);
+    expect((await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${pending}` } })).status).toBe(403);
+    expect((await webReq(env, '/api/admin/alerts/decide', { id: 1, accept: true }, pending)).status).toBe(403);
+
+    // A trusted accepted session sees the alert and can accept it from the panel.
+    const listRes = await call(env, '/api/admin/alerts', { headers: { cookie: `mg_session=${firstCookie}` } });
+    expect(listRes.status).toBe(200);
+    const alerts = (await listRes.json()) as any;
+    expect(alerts.alerts[0].status).toBe('pending');
+    expect(alerts.alerts[0].email).toBe(ADMIN);
+    expect(alerts.alerts[0].ip).toBe('203.0.113.5');
+    expect(alerts.alerts[1].result).toBe('first_sign_in');
+    expect(alerts.alerts[1].status).toBe('accepted');
+    expect(alerts.unread).toBeGreaterThan(0);
+    const decision = await webReq(env, '/api/admin/alerts/decide', { id: alerts.alerts[0].id, accept: true }, firstCookie);
+    expect(decision.status).toBe(200);
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${pending}` } })).status).toBe(200);
+  });
+
+  it('Accept on the pending page lets the session go on; Refuse signs it out and records it', async () => {
+    const env = makeEnv();
+    const first = cookieFrom(await setupAdmin(env), 'mg_session')!;
+    const p1 = cookieFrom(await formLogin(env, ADMIN, APASS), 'mg_session')!;
+    const page1 = await (await call(env, '/app', { headers: { cookie: `mg_session=${p1}` } })).text();
+    const id1 = Number(/name="id" value="(\d+)"/.exec(page1)![1]);
+    const ok = await call(env, '/auth/approve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mg_session=${p1}`, origin: BASE },
+      body: new URLSearchParams({ id: String(id1), decision: 'accept' }).toString(),
+    });
+    expect(ok.status).toBe(303);
+    expect(ok.headers.get('location')).toBe('/app');
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${p1}` } })).status).toBe(200);
+
+    const p2 = cookieFrom(await formLogin(env, ADMIN, APASS), 'mg_session')!;
+    const page2 = await (await call(env, '/app', { headers: { cookie: `mg_session=${p2}` } })).text();
+    const id2 = Number(/name="id" value="(\d+)"/.exec(page2)![1]);
+    const no = await call(env, '/auth/approve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mg_session=${p2}`, origin: BASE },
+      body: new URLSearchParams({ id: String(id2), decision: 'refuse' }).toString(),
+    });
+    expect(no.status).toBe(303);
+    expect(no.headers.get('location')).toBe('/login?e=refused');
+    expect(cookieFrom(no, 'mg_session')).toBeNull();
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${p2}` } })).status).toBe(401);
+    const alerts = (await (await call(env, '/api/admin/alerts', { headers: { cookie: `mg_session=${first}` } })).json()) as any;
+    const refused = alerts.alerts.find((a: any) => a.id === id2);
+    expect(refused.status).toBe('refused');
+    expect(refused.result).toBe('pending');
+
+    // A pending session cannot decide an alert that is not its own.
+    const p3 = cookieFrom(await formLogin(env, ADMIN, APASS), 'mg_session')!;
+    const wrong = await call(env, '/auth/approve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mg_session=${p3}`, origin: BASE },
+      body: new URLSearchParams({ id: String(id1), decision: 'accept' }).toString(),
+    });
+    expect(wrong.status).toBe(400);
+    // Cross-site post to /auth/approve is refused.
+    const cross = await call(env, '/auth/approve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `mg_session=${p3}`, origin: 'https://evil.example' },
+      body: new URLSearchParams({ id: String(id1), decision: 'accept' }).toString(),
+    });
+    expect(cross.status).toBe(403);
+  });
+
+  it('a wrong admin password creates an alert, keeps the same error, and is rate limited by email', async () => {
+    const env = makeEnv();
+    const first = cookieFrom(await setupAdmin(env), 'mg_session')!;
+    for (let i = 0; i < 3; i++) {
+      const bad = await formLogin(env, ADMIN, 'wrong-password-1', `203.0.113.${60 + i}`);
+      expect(bad.headers.get('location')).toBe('/login?e=bad');
+      expect(cookieFrom(bad, 'mg_session')).toBeNull();
+    }
+    const alerts = (await (await call(env, '/api/admin/alerts', { headers: { cookie: `mg_session=${first}` } })).json()) as any;
+    const wrong = alerts.alerts.filter((a: any) => a.result === 'wrong_password');
+    expect(wrong.length).toBe(3);
+    expect(wrong[0].status).toBe('notice');
+    expect(JSON.stringify(alerts)).not.toContain('wrong-password-1');
+    for (let i = 0; i < 7; i++) await formLogin(env, ADMIN, 'wrong-password-2', `198.51.100.${i + 30}`);
+    const blocked = await formLogin(env, ADMIN, APASS, '198.51.100.99');
+    expect(blocked.headers.get('location')).toBe('/login?e=rate');
+    expect(cookieFrom(blocked, 'mg_session')).toBeNull();
+  });
+
+  it('the second admin email has its own password; the first still has its own setup step', async () => {
+    const env = makeEnv();
+    const first = await setupAdmin(env, ADMIN2, 'second-admin-pass-1');
+    expect(first.status).toBe(303);
+    const cookie = cookieFrom(first, 'mg_session')!;
+    expect((await stateOf(env, cookie)).data.role).toBe('admin');
+    expect((await formLogin(env, ADMIN, 'anything-123')).headers.get('location')).toContain('/login?setup=');
+    const wrong = await formLogin(env, ADMIN2, 'not-the-password-1');
+    expect(wrong.headers.get('location')).toBe('/login?e=bad');
+    // A set password cannot be set again from the setup page.
+    const again = await setupAdmin(env, ADMIN2, 'another-admin-pass-1');
+    expect(again.headers.get('location')).toContain('e=exists');
+    expect(cookieFrom(again, 'mg_session')).toBeNull();
+  });
+
+  it('GitHub backup sign in stays accepted, creates an alert, and keeps the password sign in pending', async () => {
+    const env = makeEnv();
+    await setupAdmin(env);
+    const gh = await githubLogin(env, ADMIN);
+    expect(gh.status).toBe(302);
+    const cookie = cookieFrom(gh, 'mg_session')!;
+    expect((await stateOf(env, cookie)).data.role).toBe('admin');
+    const again = await formLogin(env, ADMIN, APASS);
+    const pending = cookieFrom(again, 'mg_session')!;
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${pending}` } })).status).toBe(403);
+    const alerts = (await (await call(env, '/api/admin/alerts', { headers: { cookie: `mg_session=${cookie}` } })).json()) as any;
+    expect(alerts.alerts.some((a: any) => a.method === 'github' && a.status === 'accepted')).toBe(true);
+    const top = alerts.alerts[0];
+    expect(top.status).toBe('pending');
+    expect((await webReq(env, '/api/admin/alerts/decide', { id: top.id, accept: true }, cookie)).status).toBe(200);
+    expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${pending}` } })).status).toBe(200);
+  });
+
+  it('the admin panel can decide only the three newest pending alerts', async () => {
+    const env = makeEnv();
+    const first = cookieFrom(await setupAdmin(env), 'mg_session')!;
+    for (let i = 0; i < 4; i++) await formLogin(env, ADMIN, APASS);
+    const alerts = (await (await call(env, '/api/admin/alerts', { headers: { cookie: `mg_session=${first}` } })).json()) as any;
+    const pending = alerts.alerts.filter((a: any) => a.status === 'pending');
+    expect(pending.length).toBe(4);
+    const oldest = pending[pending.length - 1];
+    const no = await webReq(env, '/api/admin/alerts/decide', { id: oldest.id, accept: true }, first);
+    expect(no.status).toBe(400);
+    expect(((await no.json()) as any).error).toContain('three newest');
+    expect((await webReq(env, '/api/admin/alerts/decide', { id: alerts.alerts[0].id, accept: true }, first)).status).toBe(200);
+  });
+
+  it('shows the unread count on the dashboard, marks alerts seen, and keeps alerts admin-only', async () => {
+    const env = makeEnv();
+    const first = cookieFrom(await setupAdmin(env), 'mg_session')!;
+    const st = (await stateOf(env, first)).data;
+    expect(st.signInAlerts.unread).toBeGreaterThan(0);
+    expect(st.signInAlerts.items.length).toBeGreaterThan(0);
+    expect(st.signInAlerts.items[0].agent).toContain('Chrome on Android');
+    expect((await call(env, '/api/admin/alerts')).status).toBe(401);
+    await makeUser(env, first);
+    const user = await userSession(env, 'joshua@example.com', 'joshua-pass-1');
+    expect((await stateOf(env, user)).data.signInAlerts).toEqual({ unread: 0, items: [] });
+    expect((await call(env, '/api/admin/alerts', { headers: { cookie: `mg_session=${user}` } })).status).toBe(403);
+    expect((await webReq(env, '/api/admin/alerts/seen', {}, user)).status).toBe(403);
+    expect((await webReq(env, '/api/admin/alerts/decide', { id: 1, accept: true }, user)).status).toBe(403);
+    expect((await webReq(env, '/api/admin/alerts/seen', {}, first)).status).toBe(200);
+    expect((await stateOf(env, first)).data.signInAlerts.unread).toBe(0);
+  });
+
+  it('keeps old rows working: a user with no email signs in with the username as the email', async () => {
+    const env = makeEnv();
+    const gh = cookieFrom(await githubLogin(env, ADMIN), 'mg_session')!;
+    await env.DB.prepare('INSERT INTO users (username, email, pass_hash, disabled, sess_ver, created_at) VALUES (?, NULL, ?, 0, 1, ?)')
+      .bind('olduser', await hashPassword('old-pass-1234'), Date.now())
+      .run();
+    const res = await formLogin(env, 'OldUser', 'old-pass-1234');
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe('/app');
+    const st = await stateOf(env, cookieFrom(res, 'mg_session')!);
+    expect(st.data.role).toBe('user');
+    expect(st.data.signedInAs).toBe('olduser');
+    const list = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${gh}` } })).json()) as any;
+    expect(list.users.map((u: any) => u.email)).toEqual(['olduser']);
+    const newUser = await makeUser(env, gh, 'New.User@Example.com', 'new-user-pass-1');
+    expect(newUser).toBeGreaterThan(0);
+    const dup = await webReq(env, '/api/admin/users', { email: 'new.user@example.com', password: 'another-pass-1' }, gh);
+    expect(dup.status).toBe(400);
+    const l2 = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${gh}` } })).json()) as any;
+    expect(l2.users.map((u: any) => u.email).sort()).toEqual(['new.user@example.com', 'olduser']);
+  });
+
+  it('sends sign-in alerts to the main device only, for the phone notification and card', async () => {
+    const env = makeEnv();
+    const admin = cookieFrom(await setupAdmin(env), 'mg_session')!;
+    const main = await makeMainKey(env, admin);
+    const other = await pairNewDevice(env, admin, 'Second phone', null);
+    const v1 = (await (await call(env, '/api/verdicts', { headers: { 'x-device-key': main.key } })).json()) as any;
+    expect(v1.signInAlerts.length).toBeGreaterThan(0);
+    expect(v1.signInAlerts[0].email).toBe(ADMIN);
+    expect(v1.signInAlerts[0].result).toBe('first_sign_in');
+    const v2 = (await (await call(env, '/api/verdicts', { headers: { 'x-device-key': other.key } })).json()) as any;
+    expect(v2.signInAlerts).toEqual([]);
   });
 });
