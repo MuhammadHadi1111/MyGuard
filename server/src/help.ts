@@ -31,7 +31,7 @@ export const GUIDE: GuideEntry[] = [
   {
     q: 'How do I sign in on the website?',
     keywords: ['login', 'sign', 'website', 'password', 'account', 'web'],
-    a: 'You can sign in with GitHub. Your email must be one of the two admin emails. If an admin made you a user account, type your username and password in the same login page.',
+    a: 'Type your username and password on the login page. There is no self sign up: an admin makes user accounts in the admin panel. Admin sign-in uses a private address that is not shown on the login page.',
   },
   {
     q: 'I forgot my password',

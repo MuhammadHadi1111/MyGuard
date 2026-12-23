@@ -233,7 +233,6 @@ app.get('/login', async (c) => {
   c.header('Cache-Control', 'no-store');
   return c.html(
     loginPage({
-      github: isLoginConfigured(c.env) && Boolean(c.env.SESSION_SECRET && c.env.SESSION_SECRET.length >= 16),
       error: c.req.query('e') ?? null,
     }),
   );
