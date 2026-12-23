@@ -16,7 +16,7 @@ object AppLock {
     @Volatile
     var unlocked: Boolean = false
 
-    fun hasLock(ctx: Context): Boolean = Prefs.hasPin(ctx) || Prefs.accountUsername(ctx).isNotEmpty()
+    fun hasLock(ctx: Context): Boolean = Prefs.hasPin(ctx) || Prefs.accountEmail(ctx).isNotEmpty()
 
     fun lock() {
         unlocked = false

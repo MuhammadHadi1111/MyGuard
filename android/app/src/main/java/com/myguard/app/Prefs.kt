@@ -31,11 +31,35 @@ object Prefs {
     fun setupDone(ctx: Context): Boolean =
         serverUrl(ctx).isNotEmpty() && !deviceKey(ctx).isNullOrEmpty()
 
-    /** Username of the account linked to this device, or empty (PIN only). */
-    fun accountUsername(ctx: Context): String = sp(ctx).getString("account_username", "") ?: ""
+    /** Email of the account linked to this device, or empty (PIN only). */
+    fun accountEmail(ctx: Context): String {
+        val s = sp(ctx)
+        val mail = s.getString("account_email", "") ?: ""
+        if (mail.isNotEmpty()) return mail
+        // Migration: older versions saved the account name as "account_username".
+        val old = s.getString("account_username", "") ?: ""
+        if (old.isNotEmpty()) {
+            s.edit().putString("account_email", old).remove("account_username").apply()
+        }
+        return old
+    }
 
-    fun setAccountUsername(ctx: Context, name: String) {
-        sp(ctx).edit().putString("account_username", name).apply()
+    fun setAccountEmail(ctx: Context, email: String) {
+        sp(ctx).edit().putString("account_email", email).remove("account_username").apply()
+    }
+
+    /** JSON array of the newest admin sign-in alerts (main device only). */
+    fun signInAlerts(ctx: Context): String = sp(ctx).getString("signin_alerts", "[]") ?: "[]"
+
+    fun setSignInAlerts(ctx: Context, json: String) {
+        sp(ctx).edit().putString("signin_alerts", json).apply()
+    }
+
+    /** Id of the newest sign-in alert already shown as a phone notification. */
+    fun lastSignInAlertId(ctx: Context): Long = sp(ctx).getLong("signin_alert_last_id", 0L)
+
+    fun setLastSignInAlertId(ctx: Context, id: Long) {
+        sp(ctx).edit().putLong("signin_alert_last_id", id).apply()
     }
 
     fun lastScanAt(ctx: Context): Long = sp(ctx).getLong("last_scan_at", 0L)
