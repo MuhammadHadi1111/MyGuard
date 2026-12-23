@@ -15,4 +15,80 @@ jobs:
         with:
           node-version: '22'
       - name: patch index.ts
-        run: echo ok
+        run: |
+          python3 - <<'PY'
+          p = 'server/src/index.ts'
+          s = open(p).read()
+          old = """  const user = await getUser(c.env.DB, device.user_id);
+  if (!user || user.disabled === 1) {
+    return c.json({ error: 'This account is disabled. Ask the admin.' }, 403);
+  }
+  const body = await jsonBody(c);
+  const password = typeof body.password === 'string' ? body.password : '';
+  let ok = false;
+  if (isAdminEmail(c.env, email)) {
+    const rec = await getAdminPassword(c.env.DB, email);
+    if (rec) ok = await verifyPassword(password, rec.pass_hash);
+  } else {
+    ok = await verifyPassword(password, user.pass_hash);
+  }
+  if (!ok) {
+    await recordFailure(c.env.DB, key, now);
+    return c.json({ error: 'Wrong password.' }, 401);
+  }
+"""
+          if old in s:
+              print('already patched')
+              raise SystemExit(0)
+          old2 = """  const user = await getUser(c.env.DB, device.user_id);
+  if (!user || user.disabled === 1) {
+    return c.json({ error: 'This account is disabled. Ask the admin.' }, 403);
+  }
+  const body = await jsonBody(c);
+  const password = typeof body.password === 'string' ? body.password : '';
+  const ok = await verifyPassword(password, user.pass_hash);
+  if (!ok) {
+    await recordFailure(c.env.DB, key, now);
+    return c.json({ error: 'Wrong password.' }, 401);
+  }
+"""
+          new = """  const user = await getUser(c.env.DB, device.user_id);
+  if (!user || user.disabled === 1) {
+    return c.json({ error: 'This account is disabled. Ask the admin.' }, 403);
+  }
+  const email = userEmail(user);
+  const body = await jsonBody(c);
+  const password = typeof body.password === 'string' ? body.password : '';
+  let ok = false;
+  if (isAdminEmail(c.env, email)) {
+    const rec = await getAdminPassword(c.env.DB, email);
+    if (rec) ok = await verifyPassword(password, rec.pass_hash);
+  } else {
+    ok = await verifyPassword(password, user.pass_hash);
+  }
+  if (!ok) {
+    await recordFailure(c.env.DB, key, now);
+    return c.json({ error: 'Wrong password.' }, 401);
+  }
+"""
+          assert old2 in s, 'original snippet not found'
+          s = s.replace(old2, new, 1)
+          open(p, 'w').write(s)
+          print('patched')
+          PY
+      - name: install
+        working-directory: server
+        run: npm install --no-audit --no-fund
+      - name: typecheck
+        working-directory: server
+        run: npx tsc --noEmit
+      - name: tests
+        working-directory: server
+        run: npx vitest run
+      - name: commit and push
+        run: |
+          git config user.name "Muhammad Hadi"
+          git config user.email "workforme903@gmail.com"
+          git add server/src/index.ts
+          git commit -m "Fix admin account unlock on linked devices"
+          git push origin main
