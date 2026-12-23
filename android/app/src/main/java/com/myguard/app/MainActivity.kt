@@ -111,7 +111,7 @@ class MainActivity : Activity() {
                         if (!Prefs.setDeviceKey(app, res.key)) {
                             lastMessage = "Could not save the key in encrypted storage. Try again."
                         } else {
-                            Prefs.setAccountUsername(app, res.accountUsername)
+                            Prefs.setAccountEmail(app, res.accountEmail)
                             AppLock.unlocked = true
                             AlarmScheduler.scheduleNext(app)
                             lastMessage = "Connected: " + res.deviceName + ". Tap \"Scan now\" on the Dashboard."
@@ -158,7 +158,7 @@ class MainActivity : Activity() {
                         if (!Prefs.setDeviceKey(app, key)) {
                             lastMessage = "Could not save the key in encrypted storage. Try again."
                         } else {
-                            Prefs.setAccountUsername(app, res.accountUsername)
+                            Prefs.setAccountEmail(app, res.accountEmail)
                             AppLock.unlocked = true
                             AlarmScheduler.scheduleNext(app)
                             lastMessage = "Saved. The server accepted the key. Tap \"Scan now\" to send the first scan."
@@ -223,8 +223,8 @@ class MainActivity : Activity() {
                 }
             }
             card.addView(btn)
-        } else if (Prefs.accountUsername(this).isNotEmpty()) {
-            Ui.body(this, card, "Enter the password for your account \"" + Prefs.accountUsername(this) + "\". The server checks it.", 14f)
+        } else if (Prefs.accountEmail(this).isNotEmpty()) {
+            Ui.body(this, card, "Enter the password for the account \"" + Prefs.accountEmail(this) + "\". The server checks it.", 14f)
             val etPass = Ui.input(this, "Account password", password = true)
             card.addView(etPass)
             val btn = Ui.button(this, "Unlock", primary = true)
@@ -241,7 +241,7 @@ class MainActivity : Activity() {
                         val res = Api.unlock(Prefs.serverUrl(app), Prefs.deviceKey(app) ?: "", pw)
                         runOnUiThread {
                             AppLock.unlocked = true
-                            Prefs.setAccountUsername(app, res.username)
+                            Prefs.setAccountEmail(app, res.email)
                             busy = false
                             lockError = ""
                             render()
@@ -287,7 +287,7 @@ class MainActivity : Activity() {
             head.addView(lock)
         }
         col.addView(head)
-        val account = Prefs.accountUsername(this)
+        val account = Prefs.accountEmail(this)
         col.addView(Ui.text(this, if (account.isEmpty()) "No account on this phone (PIN lock only)" else "Account: $account", 13f, Ui.MUTED))
 
         // Tabs: one row that scrolls sideways.
@@ -396,6 +396,41 @@ class MainActivity : Activity() {
         refBtn.setOnClickListener { refreshFromServer() }
         card.addView(refBtn)
         col.addView(card)
+
+        // Sign in alerts: every sign in to the admin email. The main phone hears about them.
+        val saCard = Ui.card(this, 4)
+        Ui.cardTitle(this, saCard, "Sign in alerts")
+        val sa = try {
+            JSONArray(Prefs.signInAlerts(this))
+        } catch (t: Throwable) {
+            JSONArray()
+        }
+        if (sa.length() == 0) {
+            Ui.body(this, saCard, "No admin sign in alerts yet. Alerts show here on the main phone.", 13f, Ui.MUTED)
+        } else {
+            var pendingCount = 0
+            for (i in 0 until minOf(sa.length(), 5)) {
+                val o = sa.optJSONObject(i) ?: continue
+                if (o.optString("status") == "pending") pendingCount++
+                val item = SignInAlert(
+                    id = o.optLong("id", 0L),
+                    at = o.optLong("at", 0L),
+                    email = o.optString("email", ""),
+                    ip = o.optString("ip", ""),
+                    country = o.optString("country", ""),
+                    agent = o.optString("agent", ""),
+                    method = o.optString("method", "password"),
+                    result = o.optString("result", ""),
+                    status = o.optString("status", "")
+                )
+                Ui.body(this, saCard, Ui.fmtTime(item.at) + "\n" + RiskNotifier.signInAlertText(item), 14f)
+            }
+            if (pendingCount > 0) {
+                Ui.body(this, saCard, "$pendingCount sign in(s) wait for Accept or Refuse. Open the website Alerts tab.", 13f, Ui.AMBER)
+            }
+            Ui.body(this, saCard, "Accept or Refuse in the website Alerts tab. No email is sent.", 13f, Ui.MUTED)
+        }
+        col.addView(saCard)
 
         // What changed
         val chCard = Ui.card(this, 4)
@@ -512,19 +547,18 @@ class MainActivity : Activity() {
         Ui.cardTitle(this, server, "Server and account")
         Ui.body(this, server, "Server: " + Prefs.serverUrl(this), 14f)
         Ui.body(this, server, "MyGuard version: " + Health.appVersion(this), 14f)
-        val acc = Prefs.accountUsername(this)
+        val acc = Prefs.accountEmail(this)
         Ui.body(this, server, if (acc.isEmpty()) "No account is linked to this phone. The app lock uses a PIN only." else "Linked account: $acc. The app lock accepts this account's password.", 14f)
         val dev = cached?.optString("deviceName", "") ?: ""
         if (dev.isNotEmpty()) Ui.body(this, server, "Device name on the server: $dev", 14f)
         server.addView(Ui.button(this, "Sign in to server (open the website)").apply {
             setOnClickListener {
-                cached?.optString("accountUsername", "")
                 startActivity(Intent(this@MainActivity, WebActivity::class.java))
             }
         })
         Ui.body(
             this, server,
-            "This opens the MyGuard website inside the app. Sign in with your username and password (or GitHub for an admin). The dashboard then works inside the app too.",
+            "This opens the MyGuard website inside the app. Sign in with your email and password. The dashboard then works inside the app too.",
             13f, Ui.MUTED
         )
         server.addView(Ui.button(this, "Reset connection (server URL and key)").apply {
@@ -535,7 +569,7 @@ class MainActivity : Activity() {
                     .setPositiveButton("Reset") { _, _ ->
                         Prefs.setServerUrl(applicationContext, "")
                         Prefs.setDeviceKey(applicationContext, "")
-                        Prefs.setAccountUsername(applicationContext, "")
+                        Prefs.setAccountEmail(applicationContext, "")
                         Prefs.setLastFingerprint(applicationContext, "")
                         AppLock.unlocked = false
                         render()
@@ -560,7 +594,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Remove PIN?")
-                        .setMessage(if (Prefs.accountUsername(this@MainActivity).isEmpty()) "There is no account on this phone. Without a PIN the app opens without a lock." else "The app lock will then ask for your account password only.")
+                        .setMessage(if (Prefs.accountEmail(this@MainActivity).isEmpty()) "There is no account on this phone. Without a PIN the app opens without a lock." else "The app lock will then ask for your account password only.")
                         .setPositiveButton("Remove") { _, _ ->
                             AppLock.removePin(applicationContext)
                             render()
