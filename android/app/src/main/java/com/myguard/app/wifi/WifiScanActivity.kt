@@ -10,6 +10,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.myguard.app.Ui
 
 /**
  * Optional Wi-Fi scan screen. It only runs when the user opens it and taps
@@ -59,8 +60,8 @@ class WifiScanActivity : Activity() {
         c.setPadding(pad, pad, pad, pad)
         val bg = GradientDrawable()
         bg.cornerRadius = dp(14).toFloat()
-        bg.setColor(Color.WHITE)
-        bg.setStroke(dp(1), Color.parseColor("#E2E6EC"))
+        bg.setColor(Ui.CARD)
+        bg.setStroke(dp(1), Ui.LINE)
         c.background = bg
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -73,19 +74,19 @@ class WifiScanActivity : Activity() {
 
     private fun buildUi(): ScrollView {
         val scroll = ScrollView(this)
-        scroll.setBackgroundColor(Color.parseColor("#F2F4F7"))
+        scroll.setBackgroundColor(Ui.BG)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16), dp(20), dp(16), dp(28))
         scroll.addView(col)
 
         col.addView(text("Wi-Fi scan", 24f, Color.parseColor("#0B5FFF"), bold = true))
-        col.addView(text("Shows this phone's network and which local addresses answer a probe. It does not collect data for the server.", 13f, Color.parseColor("#5B6472")))
+        col.addView(text("Shows this phone's network and which local addresses answer a probe. It does not collect data for the server.", 13f, Ui.MUTED))
 
         val ownCard = card()
         (ownCard.layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
-        ownCard.addView(text("This phone on the network", 16f, Color.parseColor("#111827"), bold = true))
-        tvOwn = text("", 14f, Color.parseColor("#111827"))
+        ownCard.addView(text("This phone on the network", 16f, Ui.TEXT, bold = true))
+        tvOwn = text("", 14f, Ui.TEXT)
         tvOwn.setPadding(0, dp(6), 0, 0)
         ownCard.addView(tvOwn)
         col.addView(ownCard)
@@ -99,16 +100,16 @@ class WifiScanActivity : Activity() {
         btnScan.setOnClickListener { startScan() }
         col.addView(btnScan)
 
-        tvProgress = text("", 14f, Color.parseColor("#111827"))
+        tvProgress = text("", 14f, Ui.TEXT)
         tvProgress.setPadding(0, dp(10), 0, dp(4))
         col.addView(tvProgress)
 
-        tvFound = text("", 15f, Color.parseColor("#111827"))
+        tvFound = text("", 15f, Ui.TEXT)
         tvFound.setLineSpacing(0f, 1.2f)
         col.addView(tvFound)
 
         val limits = card()
-        limits.addView(text("What this scan can and cannot see", 16f, Color.parseColor("#111827"), bold = true))
+        limits.addView(text("What this scan can and cannot see", 16f, Ui.TEXT, bold = true))
         limits.addView(
             text(
                 "Cannot see:\n" +
@@ -119,7 +120,7 @@ class WifiScanActivity : Activity() {
                     "• The phone's own IPv4 address, subnet size, gateway and DNS servers.\n" +
                     "• Addresses on the same subnet that accept a short TCP connection on one of these ports: 80, 443, 22, 445, 8080, 554, 53.\n\n" +
                     "A device that is off, asleep, or blocks all of these ports will not show. A result is a hint, not proof. A full subnet scan (up to 1022 addresses) can take up to about a minute. Larger networks are capped at 1022 addresses.",
-                13f, Color.parseColor("#3B4351")
+                13f, Ui.MUTED
             )
         )
         col.addView(limits)
