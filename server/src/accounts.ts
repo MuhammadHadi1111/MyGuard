@@ -297,7 +297,7 @@ export async function createPairing(
   userId: number | null,
   now: number,
 ): Promise<{ deviceId: number; code: string; expiresAt: number }> {
-  const code = makeDeviceKey();
+  const code = makePairCode();
   const hash = await sha256Hex(normalizePairCode(code));
   const main = await nextMainFlag(db);
   const expiresAt = now + PAIR_TTL_MS;
