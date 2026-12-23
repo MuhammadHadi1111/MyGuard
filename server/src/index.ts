@@ -370,6 +370,7 @@ app.post('/auth/login', async (c) => {
   }
   if (user.disabled === 1) {
     await recordFailure(env.DB, ipKey, now);
+    await recordFailure(env.DB, emailKey, now);
     return c.redirect('/login?e=disabled', 303);
   }
   await clearFailures(env.DB, ipKey);
@@ -400,17 +401,22 @@ app.post('/auth/setup', async (c) => {
   const repeat = typeof body.repeat === 'string' ? body.repeat.slice(0, 300) : '';
   const now = Date.now();
   const ipKey = `ip:${clientIp(c)}`;
+  const emailKey = `email:${email || 'unknown'}`;
   const back = (e: string) => c.redirect('/login?setup=' + encodeURIComponent(email) + '&e=' + e, 303);
-  if (await tooManyAttempts(env.DB, ipKey, now)) return c.redirect('/login?e=rate', 303);
+  if ((await tooManyAttempts(env.DB, ipKey, now)) || (await tooManyAttempts(env.DB, emailKey, now))) {
+    return c.redirect('/login?e=rate', 303);
+  }
   if (!isAdminEmail(env, email)) {
     await recordFailure(env.DB, ipKey, now);
+    await recordFailure(env.DB, emailKey, now);
     return c.redirect('/login?e=bad', 303);
   }
   if (await getAdminPassword(env.DB, email)) return back('exists');
   if (password.length < ADMIN_PASSWORD_MIN) return back('short');
   if (password !== repeat) return back('mismatch');
   await setAdminPassword(env.DB, email, password, now);
-  await clearFailures(env.DB, `email:${email}`);
+  await clearFailures(env.DB, ipKey);
+  await clearFailures(env.DB, emailKey);
   return adminPasswordSignIn(c, email, now);
 });
 
