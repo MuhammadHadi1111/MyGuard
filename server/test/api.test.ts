@@ -210,8 +210,10 @@ describe('login wall and roles', () => {
     const loginPage = await call(env, '/login');
     expect(loginPage.status).toBe(200);
     const html = await loginPage.text();
-    expect(html).toContain('Sign in with GitHub');
+    expect(html.toLowerCase()).not.toContain('github');
+    expect(html).not.toContain('/auth/github');
     expect(html).toContain('name="username"');
+    expect(html).toContain('name="password"');
     expect(html).toContain('No self sign up');
 
     const appPage = await call(env, '/app');
@@ -310,14 +312,39 @@ describe('login wall and roles', () => {
     expect(res.status).toBe(401);
   });
 
-  it('shows the setup message when GitHub login env values are missing, and user login still works', async () => {
+  it('hides login setup details when GitHub env values are missing, and /auth/github still answers', async () => {
     const env = makeEnv({ GITHUB_CLIENT_ID: '', GITHUB_CLIENT_SECRET: '' });
     const loginPage = await call(env, '/login');
     const html = await loginPage.text();
-    expect(html).toContain('not set up yet');
-    expect(html).not.toContain('/auth/github');
+    expect(html.toLowerCase()).not.toContain('github');
+    expect(html).not.toContain('not set up');
+    expect(html).toContain('name="username"');
     const start = await call(env, '/auth/github');
     expect(start.status).toBe(503);
+  });
+
+  it('admin sign-in works only at /auth/github directly and is never linked from the login page', async () => {
+    const env = makeEnv();
+    const login = await call(env, '/login');
+    const html = await login.text();
+    expect(html.toLowerCase()).not.toContain('github');
+    expect(html).not.toContain('/auth/github');
+    expect(html).not.toContain('admin email');
+
+    // The owner opens /auth/github directly; both admin emails get the admin panel.
+    const first = await githubLogin(env, 'workforme903@gmail.com');
+    expect(first.status).toBe(302);
+    const session = cookieFrom(first, 'mg_session');
+    expect(session).toBeTruthy();
+    const { data } = await stateOf(env, session!);
+    expect(data.role).toBe('admin');
+    expect(data.signedInAs).toBe('workforme903@gmail.com');
+
+    const second = await githubLogin(env, 'muhammadfha86@gmail.com');
+    expect(second.status).toBe(302);
+    const session2 = cookieFrom(second, 'mg_session');
+    expect(session2).toBeTruthy();
+    expect((await stateOf(env, session2!)).data.role).toBe('admin');
   });
 });
 
