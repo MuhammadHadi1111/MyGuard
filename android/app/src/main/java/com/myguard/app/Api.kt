@@ -59,6 +59,19 @@ data class ScanResponse(
     val changes: List<String>
 )
 
+/** One sign in to an admin email (or a wrong password try). No email is sent for these. */
+data class SignInAlert(
+    val id: Long,
+    val at: Long,
+    val email: String,
+    val ip: String,
+    val country: String,
+    val agent: String,
+    val method: String,
+    val result: String,
+    val status: String
+)
+
 data class VerdictsResponse(
     val alerts: List<Alert>,
     val apps: List<VerdictApp>,
@@ -67,18 +80,19 @@ data class VerdictsResponse(
     val lastScanAt: Long,
     val vtConfigured: Boolean,
     val hiddenCount: Int,
-    val accountUsername: String,
-    val deviceName: String
+    val accountEmail: String,
+    val deviceName: String,
+    val signInAlerts: List<SignInAlert>
 )
 
 data class PairResponse(
     val key: String,
     val deviceName: String,
-    val accountUsername: String
+    val accountEmail: String
 )
 
 data class UnlockResponse(
-    val username: String,
+    val email: String,
     val token: String
 )
 
@@ -123,9 +137,41 @@ object Api {
             lastScanAt = obj.optLong("lastScanAt", 0L),
             vtConfigured = obj.optBoolean("vtConfigured", false),
             hiddenCount = obj.optInt("hiddenCount", 0),
-            accountUsername = obj.optJSONObject("account")?.optString("username", "") ?: "",
-            deviceName = obj.optString("deviceName", "")
+            accountEmail = accountEmailOf(obj.optJSONObject("account")),
+            deviceName = obj.optString("deviceName", ""),
+            signInAlerts = parseSignInAlerts(obj.optJSONArray("signInAlerts"))
         )
+    }
+
+    /** The account is shown by email. Old servers send only "username". */
+    private fun accountEmailOf(o: JSONObject?): String {
+        if (o == null) return ""
+        val mail = o.optString("email", "")
+        return if (mail.isNotEmpty()) mail else o.optString("username", "")
+    }
+
+    private fun parseSignInAlerts(arr: JSONArray?): List<SignInAlert> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<SignInAlert>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optLong("id", 0L)
+            if (id <= 0L) continue
+            out.add(
+                SignInAlert(
+                    id = id,
+                    at = o.optLong("at", 0L),
+                    email = o.optString("email", ""),
+                    ip = o.optString("ip", ""),
+                    country = o.optString("country", ""),
+                    agent = o.optString("agent", ""),
+                    method = o.optString("method", "password"),
+                    result = o.optString("result", ""),
+                    status = o.optString("status", "")
+                )
+            )
+        }
+        return out
     }
 
     fun sendScan(baseUrl: String, key: String, body: String): ScanResponse {
@@ -147,7 +193,7 @@ object Api {
         return PairResponse(
             key = obj.optString("key", ""),
             deviceName = obj.optString("deviceName", ""),
-            accountUsername = obj.optJSONObject("account")?.optString("username", "") ?: ""
+            accountEmail = accountEmailOf(obj.optJSONObject("account"))
         )
     }
 
@@ -155,7 +201,7 @@ object Api {
     fun unlock(baseUrl: String, key: String, password: String): UnlockResponse {
         val obj = request("POST", "$baseUrl/api/device/unlock", key, JSONObject().put("password", password).toString())
         return UnlockResponse(
-            username = obj.optString("username", ""),
+            email = obj.optString("email", "").ifEmpty { obj.optString("username", "") },
             token = obj.optString("token", "")
         )
     }

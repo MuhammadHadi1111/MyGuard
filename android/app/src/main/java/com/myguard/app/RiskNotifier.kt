@@ -23,6 +23,72 @@ import org.json.JSONObject
 object RiskNotifier {
     private const val CHANNEL_ID = "risks"
     private const val WIFI_CHANNEL_ID = "wifi"
+    private const val SIGNIN_CHANNEL_ID = "signin"
+
+    /** One line of text about a sign-in alert, used on the phone card and in the notification. */
+    fun signInAlertText(a: SignInAlert): String {
+        val what = when (a.result) {
+            "first_sign_in" -> "first sign in (accepted)"
+            "pending" -> if (a.status == "accepted") "sign in accepted" else if (a.status == "refused") "sign in refused" else "new sign in waits for Accept or Refuse"
+            "wrong_password" -> "wrong password try"
+            "github" -> "GitHub backup sign in (accepted)"
+            else -> a.result
+        }
+        val where = if (a.country.isNotEmpty()) a.ip + " (" + a.country + ")" else a.ip
+        return a.email + ": " + what + " from " + where + ". " + a.agent
+    }
+
+    /**
+     * Phone notification for new admin sign-in alerts. The main phone hears about
+     * every sign in to the admin email. The first fetch only remembers where it is.
+     * Returns how many notifications were posted.
+     */
+    fun notifySignInAlerts(ctx: Context, alerts: List<SignInAlert>): Int {
+        if (alerts.isEmpty()) return 0
+        val newest = alerts.maxOf { it.id }
+        val last = Prefs.lastSignInAlertId(ctx)
+        if (last == 0L) {
+            Prefs.setLastSignInAlertId(ctx, newest)
+            return 0
+        }
+        val fresh = alerts.filter { it.id > last }.sortedByDescending { it.id }.take(3)
+        if (newest > last) Prefs.setLastSignInAlertId(ctx, newest)
+        if (fresh.isEmpty()) return 0
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return 0
+        if (!canNotify(ctx)) return 0
+        val ch = NotificationChannel(
+            SIGNIN_CHANNEL_ID,
+            "Admin sign in alerts",
+            NotificationManager.IMPORTANCE_HIGH
+        )
+        ch.description = "Tells the main phone about sign ins to the admin email."
+        ch.enableVibration(true)
+        nm.createNotificationChannel(ch)
+        val open = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        var posted = 0
+        for (a in fresh) {
+            val text = signInAlertText(a)
+            val pi = PendingIntent.getActivity(
+                ctx, 7000 + (a.id % 1000).toInt(), open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            try {
+                val notif = Notification.Builder(ctx, SIGNIN_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_warning)
+                    .setContentTitle("MyGuard: admin sign in")
+                    .setContentText(text)
+                    .setStyle(Notification.BigTextStyle().bigText(text + "\nOpen the website Alerts tab to Accept or Refuse."))
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+                nm.notify(70000 + (a.id % 1000).toInt(), notif)
+                posted++
+            } catch (t: Throwable) {
+                // Ignore a single failed notification; the next check tries again.
+            }
+        }
+        return posted
+    }
 
     fun canNotify(ctx: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 33) {

@@ -25,7 +25,7 @@ object LocalGuide {
         Entry(listOf("key", "device", "token"),
             "The device key is made on the website (Devices tab, \"New device key\") and shown one time only. Paste it into the app first-run screen. The server keeps only a hash of the key."),
         Entry(listOf("login", "sign", "website", "password", "account", "web"),
-            "You can sign in with GitHub. Your email must be one of the two admin emails. If an admin made you a user account, type your username and password in the same login page."),
+            "Type your email and password on the login page. There is no self sign up: an admin makes user accounts in the admin panel. The two admin emails choose their own password on the first sign in. Every admin sign in shows as an alert, and a new one waits for Accept or Refuse."),
         Entry(listOf("forgot", "reset", "password", "change", "locked"),
             "An admin must reset the password in the website Users tab. Tap \"Reset password\", type a new password, and give it to the user. All old logins of that user stop working."),
         Entry(listOf("scan", "late", "stop", "alarm", "battery", "background", "coloros", "10"),
@@ -47,7 +47,7 @@ object LocalGuide {
         Entry(listOf("offline", "internet", "connection", "send", "waiting"),
             "Yes. Scans run with no connection. Results are stored on the phone and sent by themselves when the connection returns. The dashboard shows how many scans wait to be sent."),
         Entry(listOf("website", "dashboard", "link", "sign", "server"),
-            "In the app, open Settings > Sign in to server. The website opens inside the app. Sign in with your username and password. The dashboard then works inside the app too."),
+            "In the app, open Settings > Sign in to server. The website opens inside the app. Sign in with your email and password. The dashboard then works inside the app too."),
         Entry(listOf("trust", "trusted", "notification", "ignore"),
             "Tap \"Trust\" on an app in the website dashboard. The label stays the same, but the app will not send a notification again. Tap \"Untrust\" to undo it.")
     )
