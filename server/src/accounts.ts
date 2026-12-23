@@ -13,19 +13,6 @@ import { LATEST_APP_VERSION } from './types';
 // Small helpers
 // ---------------------------------------------------------------------------
 
-export async function getMeta(db: D1Database, key: string): Promise<string | null> {
-  const row = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(key).first<{ value: string }>();
-  return row ? row.value : null;
-}
-
-export async function setMeta(db: D1Database, key: string, value: string): Promise<void> {
-  await db
-    .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .bind(key, value)
-    .run();
-}
-
-export const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,31}$/;
 export const PASSWORD_MIN = 8;
 /** Users sign in with an email. Old rows with no email use their username. */
 export const USER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

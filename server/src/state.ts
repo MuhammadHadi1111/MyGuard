@@ -1,5 +1,4 @@
-import { getVersion, bumpVersion } from './db';
-import { getMeta } from './accounts';
+import { getVersion, bumpVersion, getMeta } from './db';
 import { classifyApp, deviceReport, normalizeInstallSource } from './risk';
 import type {
   AppFacts,
@@ -755,10 +754,6 @@ export async function getScanDetail(env: Env, deviceId: number, scanId: number) 
       pending_n: number;
     }>();
   if (!scan) return null;
-  const packages = await db
-    .prepare('SELECT package FROM scan_apps WHERE scan_id = ?')
-    .bind(scanId)
-    .all<{ package: string }>();
   const set = await loadVerdicts(env, deviceId, isVtConfigured(env), true);
   const wanted = new Set((packages.results ?? []).map((p) => p.package));
   const apps = set.apps.filter((a) => wanted.has(a.package));

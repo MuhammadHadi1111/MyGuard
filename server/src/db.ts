@@ -17,10 +17,6 @@ export async function setMeta(db: D1Database, key: string, value: string): Promi
     .run();
 }
 
-export async function deleteMeta(db: D1Database, key: string): Promise<void> {
-  await db.prepare('DELETE FROM meta WHERE key = ?').bind(key).run();
-}
-
 /**
  * Bump the state version. The web page polls with the last version it saw and
  * gets a full update only when this number changes.

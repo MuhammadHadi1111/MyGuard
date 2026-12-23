@@ -1,6 +1,5 @@
 import { hashPassword, normalizeEmail } from './auth';
 
-export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const ADMIN_PASSWORD_MIN = 12;
 
 // ---------------------------------------------------------------------------
