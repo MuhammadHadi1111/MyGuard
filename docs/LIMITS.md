@@ -70,7 +70,7 @@ Android does not let a normal app do everything. MyGuard does not fake results. 
 
 ## Security model (two admins, many users)
 
-- **Admin login**: GitHub OAuth, then the verified email must equal `ALLOWED_EMAIL` or `ALLOWED_EMAIL_2` (defaults `workforme903@gmail.com` and `muhammadfha86@gmail.com`). GitHub admin login works when `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` are set.
+- **Admin login**: GitHub OAuth, then the verified email must equal `ALLOWED_EMAIL` or `ALLOWED_EMAIL_2` (defaults `workforme903@gmail.com` and `muhammadfha86@gmail.com`). GitHub admin login works when `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `SESSION_SECRET` are set. The admin sign-in address is not linked on the login page; the owner opens it directly (see [SETUP.md](SETUP.md), step 6).
 - **User login**: username and password made by an admin in the admin panel. No self sign up. Passwords are stored as PBKDF2-SHA256 (100,000 rounds, random salt). Plain passwords are never stored or logged.
 - **Sessions**: signed HttpOnly cookies, `Secure` on HTTPS, SameSite=Lax, 30-day expiry, a new random token on every login. A password reset, a disable, or a changed `SESSION_SECRET` ends old sessions. There is no email password-reset flow: the admin sets a new password for a user in the Users tab (with the signed-in admin session and the page CSRF header), and old sessions end at once.
 - **CSRF**: admin actions, trusting apps, device changes and the help chat need the `x-myguard: web` header and a same-site origin. Login and logout forms from another site are refused.

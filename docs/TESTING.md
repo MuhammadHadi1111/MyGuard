@@ -9,8 +9,8 @@ Do the steps in order. Each milestone says what you should see. If something is 
 ## A. Accounts, roles and passwords
 
 1. Open the website (`https://myguard.<name>.workers.dev`) in the phone browser.
-2. **You should see:** "Sign in with GitHub (admin)" and below it **Username**, **Password**, **Sign in**, and the line "No self sign up."
-3. Tap **Sign in with GitHub** with your admin account. **You should see:** the MyGuard page, your email, an **Admin** badge and the tabs Dashboard, Devices, Users, Help, Settings.
+2. **You should see:** only **Username**, **Password**, **Sign in**, and the line "No self sign up. User accounts are made by an admin in the admin panel." There is no GitHub button and no admin link on this page.
+3. Open your admin sign-in link (docs/SETUP.md, step 6) in the browser address bar and sign in with one of the two admin emails. **You should see:** the MyGuard page, your email, an **Admin** badge and the tabs Dashboard, Devices, Users, Help, Settings.
 4. Try a wrong password on the username form (any name): **You should see:** "Wrong username or password."
 5. Try 11 wrong passwords quickly: after 10 tries **You should see:** "Too many tries. Wait 15 minutes and try again."
 6. Open **Users**. Create `joshua` with a password of 8+ characters. **You should see:** the user in the list with "Active".
@@ -96,7 +96,7 @@ Do the steps in order. Each milestone says what you should see. If something is 
 ## K. Sign in to server from the app
 
 1. App → **Settings → Sign in to server (open the website)**. **You should see:** the MyGuard login page inside the app.
-2. Sign in with the account username and password (or GitHub for an admin). **You should see:** the dashboard inside the app. Back button goes back inside the website first.
+2. The page inside the app has the **Username / Password** form only (no GitHub button). Sign in with the account username and password. **You should see:** the dashboard inside the app. Back button goes back inside the website first.
 
 ## L. Deploy readiness
 

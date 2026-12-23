@@ -77,7 +77,7 @@ npx wrangler deploy                            # prints https://myguard.<your-na
 | `VT_API_KEY` | VirusTotal API key. Server only. Never in the app, the page or the repo. |
 | `GROQ_API_KEY` or `GEMINI_API_KEY` | Optional. Help chat uses a real model. Without a key the fixed guide answers. Server only. |
 
-Admins sign in with GitHub when their **verified** email is one of the two admin emails. Normal users sign in with the username and password that an admin made for them. There is no self sign up.
+Admins sign in with GitHub when their **verified** email is one of the two admin emails. The admin sign-in address is private and is not linked on the login page; it is written in [docs/SETUP.md](docs/SETUP.md), step 6. Normal users sign in with the username and password that an admin made for them. There is no self sign up.
 
 ## Part 2: Install the APK
 

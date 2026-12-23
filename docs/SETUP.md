@@ -108,7 +108,8 @@ In the Cloudflare dashboard: **Workers & Pages → myguard → Settings → Vari
 6. Add both values as Worker secrets `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` (step 5).
 
 Check: open `https://myguard.<your-name>.workers.dev` on the phone.
-- You see **Sign in with GitHub (admin)** and a **Username / Password** form.
+- You see only a **Username / Password** form and **Sign in**. The login page has no GitHub button and no admin link.
+- Your admin sign-in link is `https://myguard.muhammadfha86.workers.dev/auth/github` (use the address of your own Worker in place of `myguard.muhammadfha86`). Open it directly in the browser. Keep this address private: it is not linked on any page.
 - Sign in with GitHub from one of the two admin emails. You reach the MyGuard page with an **Admin** badge.
 - A different GitHub account gets "This account is not allowed".
 - There is no sign-up form. Other users are made in the admin panel (step 8).
@@ -117,7 +118,7 @@ Check: open `https://myguard.<your-name>.workers.dev` on the phone.
 
 ## 7. Connect your main phone
 
-1. Sign in on the website as admin.
+1. Open your admin sign-in link (step 6) and sign in as admin.
 2. Open the **Devices** tab. No device exists yet: tap **Create the main phone key** (or tap **Make pairing code**).
 3. If you made a **device key**: copy it now (it is shown one time only) and keep it for the next step.
 4. In GitHub: **Actions → Build Android APK**. Open the newest run and download the artifact **MyGuard-debug-apk** (a zip).
