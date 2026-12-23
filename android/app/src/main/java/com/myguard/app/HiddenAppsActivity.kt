@@ -80,6 +80,7 @@ class HiddenAppsActivity : Activity() {
             val cb = CheckBox(this)
             cb.text = label
             cb.textSize = 15f
+            cb.setTextColor(Ui.TEXT)
             cb.isChecked = hidden.contains(pkg)
             cb.setOnCheckedChangeListener { _, checked ->
                 val set = Prefs.hiddenPackages(this).toMutableSet()
