@@ -899,7 +899,7 @@ describe('security review', () => {
     expect(plain.headers.get('strict-transport-security')).toBeNull();
   });
 
-  it('refuses a login or logout form post from another site', async () => {
+  it('refuses a login form post from another site', async () => {
     const env = makeEnv();
     const admin = await adminSession(env);
     await makeUser(env, admin);
@@ -928,11 +928,27 @@ describe('security review', () => {
     expect(same.status).toBe(303);
     expect(cookieFrom(same, 'mg_session')).toBeTruthy();
 
-    const logout = await call(env, '/logout', {
+  });
+
+  it('clears the session and redirects to /login on POST /logout even with a mismatched Origin, and on GET /logout', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+
+    const post = await call(env, '/logout', {
       method: 'POST',
       headers: { origin: 'https://evil.example', cookie: `mg_session=${admin}` },
     });
-    expect(logout.status).toBe(403);
+    expect(post.status).toBe(303);
+    expect(post.headers.get('location')).toBe('/login');
+    expect(cookieFrom(post, 'mg_session')).toBeNull();
+
+    // GET /logout also signs the person out.
+    const get = await call(env, '/logout', {
+      headers: { cookie: `mg_session=${admin}` },
+    });
+    expect(get.status).toBe(303);
+    expect(get.headers.get('location')).toBe('/login');
+    expect(cookieFrom(get, 'mg_session')).toBeNull();
   });
 
   it('cookie-authenticated help chat needs the CSRF header', async () => {
@@ -963,7 +979,7 @@ describe('security review', () => {
     expect(((await res.json()) as any).error).toContain('too large');
   });
 
-  it('rate limits by username across different IP addresses', async () => {
+  it('rate limits by email across different IP addresses', async () => {
     const env = makeEnv();
     const admin = await adminSession(env);
     await makeUser(env, admin);
@@ -1097,6 +1113,7 @@ describe('email login, admin passwords and sign-in alerts', () => {
     expect(decision.status).toBe(200);
     expect((await call(env, '/api/state', { headers: { cookie: `mg_session=${pending}` } })).status).toBe(200);
   });
+
 
   it('Accept on the pending page lets the session go on; Refuse signs it out and records it', async () => {
     const env = makeEnv();
