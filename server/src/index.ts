@@ -678,7 +678,7 @@ app.post('/api/device-key', async (c) => {
   await bumpVersion(c.env.DB);
   c.header('Cache-Control', 'no-store');
   // The key is shown one time. Only its hash is stored.
-  return c.json({ ok: true, key, device.id, version: await getVersion(c.env.DB) });
+  return c.json({ ok: true, key, version: await getVersion(c.env.DB) });
 });
 
 app.get('/api/scans/:id', async (c) => {
@@ -1009,7 +1009,7 @@ app.post('/api/device/unlock', async (c) => {
   const password = typeof body.password === 'string' ? body.password : '';
   const ok = await verifyPassword(password, user.pass_hash);
   if (!ok) {
-    await recordFailure(c.env.DB, key, now);
+    await recordFailure(env.DB, key, now);
     return c.json({ error: 'Wrong password.' }, 401);
   }
   await clearFailures(c.env.DB, key);
@@ -1030,7 +1030,7 @@ app.notFound((c) => c.json({ error: 'Not found.' }, 404));
 
 app.onError((err, c) => {
   logError('unhandled error', err);
-  if (c.req.path.startsWith('/api/')) return c.json({ error: 'Server error.' }, 500);
+  if (c.req.path.startsWith('/api/')) return c.json({ error: 'Server error.' }, 404);
   return c.html(messagePage('Server error', 'Something went wrong. Try again in a moment.'), 500);
 });
 
