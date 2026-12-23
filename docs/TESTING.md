@@ -4,25 +4,34 @@ Do the steps in order. Each milestone says what you should see. If something is 
 
 **Only you can test these on the Oppo A6t 5G (ColorOS).** The code was compiled, the server tests pass, and the APK builds, but no step below was run on a real phone in this round. The list at the end says what is untested.
 
+Before section A, deploy the server once (docs/SETUP.md, step 4). The live site changes only after the deploy; a push alone does not update it. The deploy applies migration `0003_email_admin_alerts.sql`.
+
 ---
 
-## A. Accounts, roles and passwords
+## A. Email login, admin password and roles
 
 1. Open the website (`https://myguard.<name>.workers.dev`) in the phone browser.
-2. **You should see:** only **Username**, **Password**, **Sign in**, and the line "No self sign up. User accounts are made by an admin in the admin panel." There is no GitHub button and no admin link on this page.
-3. Open your admin sign-in link (docs/SETUP.md, step 6) in the browser address bar and sign in with one of the two admin emails. **You should see:** the MyGuard page, your email, an **Admin** badge and the tabs Dashboard, Devices, Users, Help, Settings.
-4. Try a wrong password on the username form (any name): **You should see:** "Wrong username or password."
-5. Try 11 wrong passwords quickly: after 10 tries **You should see:** "Too many tries. Wait 15 minutes and try again."
-6. Open **Users**. Create `joshua` with a password of 8+ characters. **You should see:** the user in the list with "Active".
-7. Log out. Sign in as `joshua`. **You should see:** only the tabs Dashboard, Help, Settings (no Devices or Users).
-8. As `joshua`, open `https://<worker>/api/admin/overview` in the browser address bar. **You should see:** `{"error":"Admin only."}` (code 403).
-9. As admin, tap **Reset password** on `joshua` and set a new one. **You should see:** the old password fails, the new one works. A session that was open in another tab must log in again.
-10. As admin, tap **Disable** on `joshua`. **You should see:** `joshua` cannot sign in ("This account is disabled") and the user's phone stops sending scans.
-11. Tap **Enable** again to undo it.
+2. **You should see:** only **Email**, **Password**, **Sign in**, and the line "No self sign up. User accounts are made by an admin in the admin panel." There is no GitHub button and no admin link on this page.
+3. Type one of the two admin emails (for example `workforme903@gmail.com`, capital letters do not matter) and any password. Tap **Sign in**. **You should see:** the **Set your password** page (password 12+ characters, repeat password). No other email gets this page.
+4. Try a short password (fewer than 12): **You should see:** "Use at least 12 characters." Try two different passwords: "The two passwords are not the same."
+5. Type the same 12+ character password twice and tap **Save password and sign in**. **You should see:** the MyGuard page, your email, an **Admin** badge and the tabs Dashboard, Devices, Users, Alerts, Help, Settings. There is no separate first-sign-in screen for this first one.
+6. Log out. Type the same admin email with a wrong password. **You should see:** "Wrong email or password." Do the same for a normal user email: same message (the page does not say if an email exists).
+7. Do the same for the second admin email: its own **Set your password** page, its own password. After it is set, opening `/login?setup=<that email>` again does not set it again.
+8. Sign in with an admin email and the right password a second time. **You should see:** the page **New sign in to your admin email** with the time, the email, the IP address, the country (if known), the device summary, and two buttons: **Accept** and **Refuse**.
+9. Tap **Refuse**. **You should see:** the login page with "This sign in was refused. Sign in again if it was you." This browser is signed out.
+10. Sign in again and tap **Accept**. **You should see:** the admin panel. You stay signed in.
+11. Sign in a third time, and while it waits, open the admin panel in the browser where you already accepted. Open the **Alerts** tab. **You should see:** the pending sign in at the top with **Accept** and **Refuse**. Tap **Accept**. **You should see:** the waiting session works now. Only the three newest pending alerts have buttons.
+12. Try 11 wrong passwords quickly for one email: after 10 tries **You should see:** "Too many tries. Wait 15 minutes and try again." (Limit is per IP and per email.)
+13. Open **Users**. Create `joshua@example.com` with a password of 8+ characters. **You should see:** the user in the list with "Active" and the email shown.
+14. Log out. Sign in as `joshua@example.com`. **You should see:** only the tabs Dashboard, Help, Settings (no Devices, Users or Alerts).
+15. As `joshua@example.com`, open `https://<worker>/api/admin/overview` and `https://<worker>/api/admin/alerts` in the browser address bar. **You should see:** `{"error":"Admin only."}` (code 403).
+16. As admin, tap **Reset password** on the user and set a new one. **You should see:** the old password fails, the new one works. A session that was open in another tab must log in again.
+17. As admin, tap **Disable** on the user. **You should see:** the user cannot sign in ("This account is disabled. Ask the admin.") and the user's phone stops sending scans. Tap **Enable** again to undo it.
+18. An old account from before this update (made with a username and no email): sign in with the username in the Email box and the old password. **You should see:** it still works.
 
 ## B. App lock
 
-1. Open the app after setup. If a PIN is set, **You should see:** "Locked" with a PIN box. If the phone has an account linked and no PIN, **You should see:** a password box ("The server checks it").
+1. Open the app after setup. If a PIN is set, **You should see:** "Locked" with a PIN box. If the phone has an account linked and no PIN, **You should see:** a password box ("The server checks it") with the account email.
 2. First time with no PIN: go to **Settings → App lock → Set PIN**. Pick 4 to 12 digits. **You should see:** "PIN saved."
 3. Tap **Lock** at the top. **You should see:** the lock screen. A wrong PIN says "Wrong PIN."; the right PIN opens the app.
 4. Open the app, press Home, wait more than 3 minutes, come back. **You should see:** the lock screen again.
@@ -32,7 +41,7 @@ Do the steps in order. Each milestone says what you should see. If something is 
 ## C. App sections
 
 1. Open the app and unlock. **You should see:** the tab row: Dashboard, Device checks, Wi-Fi guard, VPN filter, Help chat, History, Settings.
-2. **Dashboard:** Protection score, Dangerous / Check / No known problem counts, Last scan sent, Last check on phone, Waiting to send, Next 10-minute scan, **What changed in the last scan**, and the app list with the three coloured labels and reasons.
+2. **Dashboard:** Protection score, Dangerous / Check / No known problem counts, Last scan sent, Last check on phone, Waiting to send, Next 10-minute scan, **Sign in alerts** card, **What changed in the last scan**, and the app list with the three coloured labels and reasons.
 3. Tap **Scan now**. **You should see:** the message changes and the app list updates from the server.
 4. Open another tab and wait for the 10-minute scan. **You should see:** the app still scans (check the website last scan time or open Dashboard after).
 
@@ -52,7 +61,7 @@ Do the steps in order. Each milestone says what you should see. If something is 
 
 ## F. Admin panel and device health
 
-1. Website → **Devices**. **You should see:** every device with Main/Connected badges, account or "No account (PIN lock only)", model, Android version, MyGuard version, last check-in, last scan, and problems with a **Fix:** line.
+1. Website → **Devices**. **You should see:** every device with Main/Connected badges, account email or "No account (PIN lock only)", model, Android version, MyGuard version, last check-in, last scan, and problems with a **Fix:** line.
 2. On the phone, turn off notifications for MyGuard, then **Scan now**. **You should see:** the problem "Notifications are blocked. Risk warnings will not show." and the fix hint. Allow notifications again and scan.
 3. Turn off exact alarms and scan. **You should see:** "Exact alarms are not allowed. Scans can be late."
 4. Turn battery optimization on for MyGuard and scan. **You should see:** "Battery optimization is on for MyGuard. Android may stop scans."
@@ -62,13 +71,13 @@ Do the steps in order. Each milestone says what you should see. If something is 
 
 ## G. Many devices
 
-1. Website → **Devices → Connect a new device**. Type a name, pick an account (or "No account"), tap **Make pairing code**. **You should see:** a code like `ABCD-2345` and "Valid for 15 minutes, one use only."
+1. Website → **Devices → Connect a new device**. Type a name, pick an account by email (or "No account"), tap **Make pairing code**. **You should see:** a code like `ABCD-2345` and "Valid for 15 minutes, one use only."
 2. On the second phone: open MyGuard, type the server URL and the code, tap **Connect with pairing code**. **You should see:** "Connected: …".
 3. **You should see** on the website: the new device appears. Type the code a second time: "The pairing code is wrong or too old."
-4. Tap **Make main** on the other device. **You should see:** the Main badge moves.
+4. Tap **Make main** on the other device. **You should see:** the Main badge moves, and the **Sign in alerts** card and notifications move to that phone.
 5. Tap **Disconnect** on a device. **You should see:** its app gets "Device key is wrong, or this device was disconnected." on the next send.
 6. Tap **New device key** on a device. **You should see:** a key shown one time. Paste it in the app (Settings → Reset connection, then first-run "Save device key").
-7. As user `joshua`, sign in on the website. **You should see:** only Joshua's phone, not the other devices.
+7. As user `joshua@example.com`, sign in on the website. **You should see:** only Joshua's phone, not the other devices.
 
 ## H. Offline
 
@@ -96,7 +105,8 @@ Do the steps in order. Each milestone says what you should see. If something is 
 ## K. Sign in to server from the app
 
 1. App → **Settings → Sign in to server (open the website)**. **You should see:** the MyGuard login page inside the app.
-2. The page inside the app has the **Username / Password** form only (no GitHub button). Sign in with the account username and password. **You should see:** the dashboard inside the app. Back button goes back inside the website first.
+2. The page inside the app has the **Email / Password** form only (no GitHub button). Sign in with your email and password. **You should see:** the dashboard inside the app. Back button goes back inside the website first.
+3. As an admin with a waiting sign in: the same **Accept / Refuse** page shows inside the app.
 
 ## L. Deploy readiness
 
@@ -110,7 +120,7 @@ Do the steps in order. Each milestone says what you should see. If something is 
 2. On a private repo without GitHub Advanced Security: the CodeQL upload step shows an error message, but the run stays green. The Security tab shows nothing. That is a GitHub plan limit, not a code problem.
 3. GitHub → **Security → Dependabot**. **You should see:** Dependabot alerts after it checks the repo, and update pull requests once a week.
 4. Start **OWASP ZAP baseline (site)** by hand with your site URL. **You should see:** the report in the run. With no URL or a site that does not answer: "Skipped: …" and a green run.
-5. Turn on **Secret scanning** and **Push protection** in Settings → Code security (docs/SETUP.md, step 10).
+5. Turn on **Secret scanning** and **Push protection** in Settings → Code security (docs/SETUP.md, step 11).
 
 ## N. Finish
 
@@ -139,12 +149,27 @@ gradle lintDebug
 5. Install a newer APK over the old one (when a 1.3 is published). **You should see:** "Update" instead of "Install", and after it opens: the same PIN works, the server URL is still there, and History still shows the old scans.
 6. On the website, sign in and do an admin action: **You should see:** it still works (the page sends the `x-myguard: web` header). The Help chat on the website works too.
 
+## P. Admin sign-in alerts (round 3)
+
+1. On the main phone, after the app has checked in once, sign in on the website with an admin email and a wrong password. **You should see on the main phone:** a notification "MyGuard: admin sign in" with the email, "wrong password try", the IP and the device, and the **Sign in alerts** card on the Dashboard shows the new row at the top.
+2. Sign in with the right password (a waiting sign in). **You should see on the main phone:** a notification "new sign in waits for Accept or Refuse", and the card shows "2 sign in(s) wait for Accept or Refuse."
+3. Open the website **Alerts** tab as admin. **You should see:** every row newest first: time, email, IP and country, device summary, result and status, and **Accept** / **Refuse** only on the three newest pending rows. The red unread count on the Dashboard goes away after the tab loads.
+4. Tap **Accept** on the waiting row. **You should see:** the waiting browser works now.
+5. Sign in again and tap **Refuse** in the panel. **You should see:** the waiting browser is signed out on its next tap; the row says refused.
+6. Check the second phone (not Main): **You should see** no **Sign in alerts** card rows and no sign-in notifications (only the main device gets them).
+7. Check the Alerts tab note: "No email is sent." Check your Gmail: **You should see** no alert email.
+8. Open the phone **Help chat** and the website **Help** tab, ask "How do I sign in?". **You should see:** the email and password answer, with the admin password and alerts text.
+9. On a phone that had version 1.2 with an account linked: install the new APK over it, open the app. **You should see:** the same lock screen, with the account email still shown (the old saved name moved to the new email field).
+
 ## What is NOT tested on a real phone
 
 - Every screen of the new app on ColorOS 15 (Oppo A6t 5G): lock screen, tabs, hidden apps list, help chat, history, VPN filter dialogs, WebView sign-in.
 - The time-based checks: auto lock after 3 minutes, 10-minute background scan after a reboot, the Wi-Fi guard after a real network change.
 - The VPN filter with real apps: that the picked apps get no internet and the others still work, and what happens with another VPN app on.
 - The WebView sign-in cookie behavior with the site.
+- The sign-in alert phone notification and the **Sign in alerts** card on a real phone (the code builds and lints, but the notification was not seen on a device).
+- The Accept / Refuse page in a real phone browser and inside the app WebView.
+- The account email migration from an installed 1.2 app (the build machine cannot install the old and new APK over each other).
 - CodeQL / Dependabot / ZAP runs on GitHub (the build machine cannot run them).
 - The one-tap release download and install on the phone browser, and a real update from an older install over the new signed APK (the APK was built and its signature checked, but not installed on a phone).
 - The release workflow itself (created on GitHub; the run result is checked after the push).
