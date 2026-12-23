@@ -27,6 +27,14 @@ export async function setMeta(db: D1Database, key: string, value: string): Promi
 
 export const USERNAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,31}$/;
 export const PASSWORD_MIN = 8;
+/** Users sign in with an email. Old rows with no email use their username. */
+export const USER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL_MAX = 254;
+
+export function userEmail(u: { email?: string | null; username: string }): string {
+  const e = normalizeEmail(u.email);
+  return e || normalizeEmail(u.username) || u.username;
+}
 
 // ---------------------------------------------------------------------------
 // Login rate limit (counts failures only)
@@ -67,6 +75,7 @@ export async function clearFailures(db: D1Database, key: string): Promise<void> 
 export interface UserRow {
   id: number;
   username: string;
+  email: string | null;
   pass_hash: string;
   disabled: number;
   sess_ver: number;
@@ -75,9 +84,10 @@ export interface UserRow {
 }
 
 export async function listUsers(db: D1Database) {
-  const rows = await db.prepare('SELECT id, username, disabled, created_at, last_login_at FROM users ORDER BY username').all<{
+  const rows = await db.prepare('SELECT id, username, email, disabled, created_at, last_login_at FROM users ORDER BY username').all<{
     id: number;
     username: string;
+    email: string | null;
     disabled: number;
     created_at: number;
     last_login_at: number | null;
@@ -92,6 +102,7 @@ export async function listUsers(db: D1Database) {
   return (rows.results ?? []).map((u) => ({
     id: u.id,
     username: u.username,
+    email: userEmail(u),
     disabled: u.disabled === 1,
     createdAt: u.created_at,
     lastLoginAt: u.last_login_at,
@@ -105,20 +116,24 @@ export async function getUser(db: D1Database, id: number): Promise<UserRow | nul
   return db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRow>();
 }
 
-export async function createUser(db: D1Database, username: string, password: string, now: number): Promise<number> {
-  const name = username.trim();
-  if (!USERNAME_RE.test(name)) {
-    throw new Error('Use 2 to 32 characters: letters, numbers, dot, dash or underscore.');
+/** Create a normal user account by email. No self sign up: only the admin panel calls this. */
+export async function createUser(db: D1Database, email: string, password: string, now: number): Promise<number> {
+  const mail = normalizeEmail(email);
+  if (!mail || mail.length > EMAIL_MAX || !USER_EMAIL_RE.test(mail)) {
+    throw new Error('Use a full email address, for example name@example.com.');
   }
   if (password.length < PASSWORD_MIN || password.length > 200) {
     throw new Error(`Use a password with ${PASSWORD_MIN} to 200 characters.`);
   }
-  const taken = await db.prepare('SELECT id FROM users WHERE username = ?').bind(name).first();
-  if (taken) throw new Error('That username already exists.');
+  const taken = await db
+    .prepare('SELECT id FROM users WHERE lower(email) = ? OR (email IS NULL AND lower(username) = ?)')
+    .bind(mail, mail)
+    .first();
+  if (taken) throw new Error('That email already exists.');
   const hash = await hashPassword(password);
   const res = await db
-    .prepare('INSERT INTO users (username, pass_hash, disabled, sess_ver, created_at) VALUES (?, ?, 0, 1, ?)')
-    .bind(name, hash, now)
+    .prepare('INSERT INTO users (username, email, pass_hash, disabled, sess_ver, created_at) VALUES (?, ?, ?, 0, 1, ?)')
+    .bind(mail, mail, hash, now)
     .run();
   return Number(res.meta.last_row_id);
 }
@@ -143,15 +158,19 @@ export async function setUserDisabled(db: D1Database, id: number, disabled: bool
     .run();
 }
 
-/** Check a username and password. Returns the user row for a good login. */
+/**
+ * Check an email and password. Returns the user row for a good login.
+ * Old rows have no email: their username is compared as the email.
+ */
 export async function verifyUserLogin(
   db: D1Database,
-  username: string,
+  email: string,
   password: string,
 ): Promise<UserRow | null> {
+  const mail = normalizeEmail(email);
   const row = await db
-    .prepare('SELECT * FROM users WHERE username = ?')
-    .bind(username.trim())
+    .prepare('SELECT * FROM users WHERE (email IS NOT NULL AND lower(email) = ?1) OR (email IS NULL AND lower(username) = ?1)')
+    .bind(mail)
     .first<UserRow>();
   if (!row) {
     // Still do the work, so a missing user and a wrong password take the same time.
@@ -186,6 +205,7 @@ export interface DeviceRow {
 
 export interface DeviceWithUser extends DeviceRow {
   username: string | null;
+  user_email: string | null;
   user_disabled: number | null;
 }
 
@@ -211,7 +231,7 @@ export function normalizePairCode(code: string): string {
 export async function listDevices(db: D1Database): Promise<DeviceWithUser[]> {
   const rows = await db
     .prepare(
-      `SELECT d.*, u.username AS username, u.disabled AS user_disabled
+      `SELECT d.*, u.username AS username, COALESCE(u.email, u.username) AS user_email, u.disabled AS user_disabled
        FROM devices d LEFT JOIN users u ON u.id = d.user_id
        ORDER BY d.is_main DESC, d.id ASC`,
     )
@@ -222,7 +242,7 @@ export async function listDevices(db: D1Database): Promise<DeviceWithUser[]> {
 export async function getDevice(db: D1Database, id: number): Promise<DeviceWithUser | null> {
   return db
     .prepare(
-      `SELECT d.*, u.username AS username, u.disabled AS user_disabled
+      `SELECT d.*, u.username AS username, COALESCE(u.email, u.username) AS user_email, u.disabled AS user_disabled
        FROM devices d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = ?`,
     )
     .bind(id)
@@ -235,7 +255,7 @@ export async function deviceByKey(db: D1Database, key: string | null | undefined
   const hash = await sha256Hex(key);
   const row = await db
     .prepare(
-      `SELECT d.*, u.username AS username, u.disabled AS user_disabled
+      `SELECT d.*, u.username AS username, COALESCE(u.email, u.username) AS user_email, u.disabled AS user_disabled
        FROM devices d LEFT JOIN users u ON u.id = d.user_id
        WHERE d.key_hash = ? AND d.connected = 1`,
     )
@@ -501,6 +521,7 @@ export async function adminOverview(env: Env, now: number) {
       connected: d.connected === 1,
       userId: d.user_id,
       username: d.username,
+      email: d.user_email ?? d.username,
       userDisabled: d.user_disabled === 1,
       keySet: Boolean(d.key_hash),
       appVersion: d.app_version,
