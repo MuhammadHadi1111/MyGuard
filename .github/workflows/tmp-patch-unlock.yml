@@ -1,6 +1,6 @@
 name: tmp patch unlock
 
-on:
+'on':
   workflow_dispatch:
 
 permissions:
@@ -37,7 +37,6 @@ jobs:
     return c.json({ error: 'Wrong password.' }, 401);
   }
 """
-          # If already patched, skip.
           if old in s:
               print('already patched')
               raise SystemExit(0)
