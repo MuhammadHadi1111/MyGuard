@@ -164,8 +164,8 @@ object ScanEngine {
         lastScanResponse = null
         return try {
             val res = Api.verdicts(base, key)
-            saveCache(ctx, res)
-            Prefs.setAccountUsername(ctx, res.accountUsername)
+            val signPosted = saveCache(ctx, res)
+            Prefs.setAccountEmail(ctx, res.accountEmail)
             val posted = RiskNotifier.notifyRisks(ctx, res.alerts)
             val n = Prefs.verdictChecks(ctx) + 1
             if (res.pendingVt > 0 && n < 12) {
@@ -176,6 +176,7 @@ object ScanEngine {
             }
             var msg = "Result check done. ${res.alerts.size} dangerous app(s) not trusted."
             if (posted > 0) msg += " $posted notification(s) shown."
+            if (signPosted > 0) msg += " $signPosted admin sign-in alert(s) shown."
             if (sent > 0) msg += " Sent $sent waiting scan(s)."
             Outcome(true, sent > 0, false, msg, res.alerts.size, res.pendingVt)
         } catch (e: ApiException) {
@@ -193,12 +194,13 @@ object ScanEngine {
             val key = Prefs.deviceKey(ctx) ?: return
             val res = Api.verdicts(base, key)
             saveCache(ctx, res)
-            Prefs.setAccountUsername(ctx, res.accountUsername)
+            Prefs.setAccountEmail(ctx, res.accountEmail)
         } catch (t: Throwable) {
         }
     }
 
-    private fun saveCache(ctx: Context, res: VerdictsResponse) {
+    /** Saves the latest server answer and posts phone notifications. Returns sign-in alerts posted. */
+    private fun saveCache(ctx: Context, res: VerdictsResponse): Int {
         val apps = JSONArray()
         for (a in res.apps) {
             apps.put(
@@ -218,8 +220,25 @@ object ScanEngine {
             .put("hiddenCount", res.hiddenCount)
             .put("lastScanAt", res.lastScanAt)
             .put("deviceName", res.deviceName)
-            .put("accountUsername", res.accountUsername)
+            .put("accountEmail", res.accountEmail)
         Prefs.setCachedState(ctx, obj.toString(), System.currentTimeMillis())
+        val sa = JSONArray()
+        for (a in res.signInAlerts) {
+            sa.put(
+                JSONObject()
+                    .put("id", a.id)
+                    .put("at", a.at)
+                    .put("email", a.email)
+                    .put("ip", a.ip)
+                    .put("country", a.country)
+                    .put("agent", a.agent)
+                    .put("method", a.method)
+                    .put("result", a.result)
+                    .put("status", a.status)
+            )
+        }
+        Prefs.setSignInAlerts(ctx, sa.toString())
+        return RiskNotifier.notifySignInAlerts(ctx, res.signInAlerts)
     }
 
     private fun nv(v: Any?): Any = v ?: JSONObject.NULL

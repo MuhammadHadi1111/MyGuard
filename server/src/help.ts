@@ -31,7 +31,7 @@ export const GUIDE: GuideEntry[] = [
   {
     q: 'How do I sign in on the website?',
     keywords: ['login', 'sign', 'website', 'password', 'account', 'web'],
-    a: 'Type your username and password on the login page. There is no self sign up: an admin makes user accounts in the admin panel. Admin sign-in uses a private address that is not shown on the login page.',
+    a: 'Type your email and password on the login page. There is no self sign up: an admin makes user accounts in the admin panel. The two admin emails choose their own password on the first sign in. Every admin sign in shows as an alert, and a new one waits for Accept or Refuse.',
   },
   {
     q: 'I forgot my password',
@@ -86,7 +86,7 @@ export const GUIDE: GuideEntry[] = [
   {
     q: 'How do I open the website inside the app?',
     keywords: ['website', 'dashboard', 'link', 'sign', 'server'],
-    a: 'In the app, open Settings > Sign in to server. The website opens inside the app. Sign in with your username and password. The dashboard then works inside the app too.',
+    a: 'In the app, open Settings > Sign in to server. The website opens inside the app. Sign in with your email and password. The dashboard then works inside the app too.',
   },
   {
     q: 'How do I mark an app as trusted?',
@@ -124,7 +124,7 @@ export const HELP_SYSTEM_PROMPT =
   'You are the MyGuard help chat. MyGuard is a private security checker for Android phones: a cloud server (Cloudflare Workers) plus an Android app. ' +
   'Features: 10-minute background app scan, three labels (Dangerous, Check, No known problem), VirusTotal hash checks with a queue, trusted apps, hidden apps, app lock (password or PIN), ' +
   'Device checks, Wi-Fi guard (proxy, captive portal, DNS, new network), VPN filter (blocks picked apps), offline scans, many phones with one Main phone, admin panel with users and device health. ' +
-  'Admin emails are set by ALLOWED_EMAIL and ALLOWED_EMAIL_2. Normal users are made by an admin in the admin panel; there is no self sign up. ' +
+  'Sign in is email and password. Only the two admin emails (ALLOWED_EMAIL and ALLOWED_EMAIL_2) may set an admin password on the first sign in; a later admin sign in waits for Accept or Refuse. Every admin sign in makes an alert, and no email is sent for alerts. Normal users are made by an admin in the admin panel; there is no self sign up. ' +
   'Limits: Android does not let an app list user certificates or all Wi-Fi devices; the app cannot see another phone\'s files; only one VPN can run; a VPN filter cannot stop a hacker. ' +
   'Answer in simple English, in 2 to 5 short sentences. Give steps when the user asks how to do something. Never invent settings that do not exist. ' +
   'Do not share secrets or keys. Do not talk about other products.';

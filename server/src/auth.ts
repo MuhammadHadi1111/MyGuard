@@ -139,6 +139,11 @@ export interface TokenPayload {
   v?: number;
   /** random nonce so every token is unique, even two logins in the same second */
   j?: string;
+  /** admin: id of the sign-in alert. a = accepted sign in, p = waiting for accept */
+  a?: number;
+  p?: number;
+  /** admin: signed in with the GitHub backup link */
+  g?: boolean;
   iat: number;
   exp: number;
 }
@@ -149,6 +154,8 @@ export interface Session {
   userId?: number;
   username?: string;
   exp: number;
+  /** admin session that waits for Accept or Refuse before it can go on */
+  pendingAlertId?: number;
 }
 
 async function signToken(payload: TokenPayload, secret: string): Promise<string> {
@@ -182,10 +189,23 @@ export async function verifyToken(
   return parsed;
 }
 
-export async function createAdminSession(email: string, secret: string, now: number = Date.now()): Promise<string> {
+export async function createAdminSession(
+  email: string,
+  secret: string,
+  now: number = Date.now(),
+  opts: { alertId?: number; pendingAlertId?: number; viaGithub?: boolean } = {},
+): Promise<string> {
   const nowSec = Math.floor(now / 1000);
   return signToken(
-    { r: 'admin', e: normalizeEmail(email), iat: nowSec, exp: nowSec + SESSION_TTL_SEC },
+    {
+      r: 'admin',
+      e: normalizeEmail(email),
+      ...(opts.alertId ? { a: opts.alertId } : {}),
+      ...(opts.pendingAlertId ? { p: opts.pendingAlertId } : {}),
+      ...(opts.viaGithub ? { g: true } : {}),
+      iat: nowSec,
+      exp: nowSec + SESSION_TTL_SEC,
+    },
     secret,
   );
 }
