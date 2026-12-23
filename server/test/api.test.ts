@@ -1,1 +1,1 @@
-PLACEHOLDER
+<?xml version="1.0" encoding="UTF-8"?><Error><Code>InvalidArgument</Code><Message>Required search parameter X-Amz-SignedHeaders missing</Message></Error>
