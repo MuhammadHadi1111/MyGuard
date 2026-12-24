@@ -1034,8 +1034,14 @@ app.post('/api/device/unlock', async (c) => {
   let ok = false;
   if (isAdminEmail(c.env, email)) {
     const rec = await getAdminPassword(c.env.DB, email);
-    if (rec) ok = await verifyPassword(password, rec.pass_hash);
+    if (!rec) {
+      return c.json({ error: 'No password is set for this account. Set one on the website first.' }, 400);
+    }
+    ok = await verifyPassword(password, rec.pass_hash);
   } else {
+    if (!user.pass_hash) {
+      return c.json({ error: 'No password is set for this account. Ask the admin.' }, 400);
+    }
     ok = await verifyPassword(password, user.pass_hash);
   }
   if (!ok) {
@@ -1061,7 +1067,7 @@ app.notFound((c) => c.json({ error: 'Not found.' }, 404));
 app.onError((err, c) => {
   logError('unhandled error', err);
   if (c.req.path.startsWith('/api/')) return c.json({ error: 'Server error.' }, 500);
-  return c.html(messagePage('Server error', 'Something went wrong. Try again in a moment.'), 500);
+  return c.html(messagePage('Server error', 'Something went wrong. Try again in a moment.'), 503);
 });
 
 // --- Worker entry -----------------------------------------------------------
