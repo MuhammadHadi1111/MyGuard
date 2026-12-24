@@ -29,6 +29,7 @@ import {
   createDeviceWithKey,
   createPairing,
   createUser,
+  deleteUser,
   deviceByKey,
   disconnectDevice,
   getDevice,
@@ -553,7 +554,7 @@ app.post('/logout', (c) => {
 
 app.get('/logout', (c) => {
   deleteCookie(c, SESSION_COOKIE, { path: '/' });
-  return c.redirect('/login', 303);
+  return c.redirect('/login', 302);
 });
 
 app.get('/app', async (c) => {
@@ -830,6 +831,21 @@ app.post('/api/admin/users/disabled', async (c) => {
   await setUserDisabled(c.env.DB, id, body.disabled === true);
   await bumpVersion(c.env.DB);
   return c.json({ ok: true });
+});
+
+app.post('/api/admin/users/delete', async (c) => {
+  const guard = await adminOnly(c);
+  if (guard instanceof Response) return guard;
+  const body = await jsonBody(c);
+  const id = Number(body.id);
+  const user = Number.isFinite(id) ? await getUser(c.env.DB, id) : null;
+  if (!user) return c.json({ error: 'Unknown user.' }, 404);
+  if (isAdminEmail(c.env, userEmail(user))) {
+    return c.json({ error: 'Cannot delete an admin account.' }, 400);
+  }
+  const devices = await deleteUser(c.env.DB, id);
+  await bumpVersion(c.env.DB);
+  return c.json({ ok: true, devices });
 });
 
 app.post('/api/admin/devices/pair', async (c) => {
