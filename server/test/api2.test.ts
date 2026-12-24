@@ -374,7 +374,10 @@ describe('unlock rate limit', () => {
     const APASS = 'admin-pass-12345';
     const setup = await call(env, '/auth/setup', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.50' },
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'cf-connecting-ip': '203.0.113.50',
+      },
       body: new URLSearchParams({ email: ADMIN, password: APASS, repeat: APASS }).toString(),
     });
     expect(setup.status).toBe(303);
@@ -397,7 +400,10 @@ describe('admin sign-in accept and refuse', () => {
     const APASS = 'admin-pass-12345';
     await call(env, '/auth/setup', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.50' },
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'cf-connecting-ip': '203.0.113.50',
+      },
       body: new URLSearchParams({ email: 'workforme903@gmail.com', password: APASS, repeat: APASS }).toString(),
     });
 
@@ -416,5 +422,153 @@ describe('admin sign-in accept and refuse', () => {
 
     const okState = await call(env, '/api/state', { headers: { cookie: `mg_session=${secondCookie}` } });
     expect(okState.status).toBe(200);
+  });
+});
+
+describe('delete user account', () => {
+  it('admin-only: no session gets 401 and non-admin gets 403', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin);
+    // no session
+    const noSess = await jsonReq(env, '/api/admin/users/delete', { id });
+    expect(noSess.status).toBe(401);
+    // non-admin user session
+    const user = await userSession(env, 'joshua@example.com', 'joshua-pass-1');
+    const nonAdmin = await call(env, '/api/admin/users/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: `mg_session=${user}`, 'x-myguard': 'web' },
+      body: JSON.stringify({ id }),
+    });
+    expect(nonAdmin.status).toBe(403);
+  });
+
+  it('delete unknown id returns 404', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const res = await webReq(env, '/api/admin/users/delete', { id: 999999 }, admin);
+    expect(res.status).toBe(404);
+  });
+
+  it('delete user without phones removes the user', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin, 'nophone@example.com', 'nophone-pass-1');
+    const del = await webReq(env, '/api/admin/users/delete', { id }, admin);
+    expect(del.status).toBe(200);
+    const data = (await del.json()) as any;
+    expect(data.devices).toBe(0);
+
+    const overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    expect(overview.users.find((u: any) => u.id === id)).toBeUndefined();
+
+    // create same email again works
+    const again = await webReq(env, '/api/admin/users', { email: 'nophone@example.com', password: 'nophone-pass-2' }, admin);
+    expect(again.status).toBe(200);
+
+    // deleted user login fails
+    const login = await formLogin(env, 'nophone@example.com', 'nophone-pass-1');
+    expect(login.headers.get('location')).toBe('/login?e=bad');
+  });
+
+  it('delete user with a phone removes both and its app/scan rows', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin, 'phoneuser@example.com', 'phone-pass-1');
+    const paired = await pairNewDevice(env, admin, 'Phone user phone', id);
+    await jsonReq(env, '/api/scan', scanBody([appPayload()]), { 'x-device-key': paired.key });
+
+    // counts before
+    const appsBefore = (await (env.DB as any).prepare('SELECT COUNT(*) AS n FROM apps WHERE device_id = ?').bind(paired.deviceId).first<{ n: number }>()).n;
+    const scansBefore = (await (env.DB as any).prepare('SELECT COUNT(*) AS n FROM scans WHERE device_id = ?').bind(paired.deviceId).first<{ n: number }>()).n;
+    expect(appsBefore).toBeGreaterThan(0);
+    expect(scansBefore).toBeGreaterThan(0);
+
+    const del = await webReq(env, '/api/admin/users/delete', { id }, admin);
+    expect(del.status).toBe(200);
+    const data = (await del.json()) as any;
+    expect(data.devices).toBe(1);
+
+    const overview = (await (await call(env, '/api/admin/overview', { headers: { cookie: `mg_session=${admin}` } })).json()) as any;
+    expect(overview.users.find((u: any) => u.id === id)).toBeUndefined();
+    expect(overview.devices.find((d: any) => d.id === paired.deviceId)).toBeUndefined();
+
+    const appsAfter = (await (env.DB as any).prepare('SELECT COUNT(*) AS n FROM apps WHERE device_id = ?').bind(paired.deviceId).first<{ n: number }>()).n;
+    const scansAfter = (await (env.DB as any).prepare('SELECT COUNT(*) AS n FROM scans WHERE device_id = ?').bind(paired.deviceId).first<{ n: number }>()).n;
+    expect(appsAfter).toBe(0);
+    expect(scansAfter).toBe(0);
+
+    // second delete returns 404
+    const second = await webReq(env, '/api/admin/users/delete', { id }, admin);
+    expect(second.status).toBe(404);
+  });
+
+  it('delete is idempotent enough: unknown after delete', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin, 'idem@example.com', 'idem-pass-1');
+    await webReq(env, '/api/admin/users/delete', { id }, admin);
+    const res = await webReq(env, '/api/admin/users/delete', { id }, admin);
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('password reset chain checks', () => {
+  it('create user -> login ok', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    await makeUser(env, admin, 'chain@example.com', 'chain-pass-1');
+    const u = await userSession(env, 'chain@example.com', 'chain-pass-1');
+    const { data } = await stateOf(env, u);
+    expect(data.signedInAs).toBe('chain@example.com');
+  });
+
+  it('reset password -> old fails, new works', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin, 'reset@example.com', 'old-pass-123');
+    const reset = await webReq(env, '/api/admin/users/password', { id, password: 'new-pass-456' }, admin);
+    expect(reset.status).toBe(200);
+    const oldLogin = await formLogin(env, 'reset@example.com', 'old-pass-123');
+    expect(oldLogin.headers.get('location')).toBe('/login?e=bad');
+    const newSession = await userSession(env, 'reset@example.com', 'new-pass-456');
+    const { data } = await stateOf(env, newSession);
+    expect(data.signedInAs).toBe('reset@example.com');
+  });
+
+  it('password shorter than 8 rejected with its message', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin, 'short@example.com', 'short-pass-1');
+    const res = await webReq(env, '/api/admin/users/password', { id, password: 'short' }, admin);
+    expect(res.status).toBe(400);
+    const data = (await res.json()) as any;
+    expect(String(data.error)).toContain('8');
+  });
+
+  it('create duplicate email rejected', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    await makeUser(env, admin, 'dup@example.com', 'dup-pass-123');
+    const dup = await webReq(env, '/api/admin/users', { email: 'DUP@Example.com', password: 'dup-pass-456' }, admin);
+    expect(dup.status).toBe(400);
+    const data = (await dup.json()) as any;
+    expect(String(data.error)).toContain('already exists');
+  });
+
+  it('disable -> reset -> enable -> new works', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const id = await makeUser(env, admin, 'disreset@example.com', 'orig-pass-123');
+    await webReq(env, '/api/admin/users/disabled', { id, disabled: true }, admin);
+    const reset = await webReq(env, '/api/admin/users/password', { id, password: 'reset-pass-456' }, admin);
+    expect(reset.status).toBe(200);
+    // disabled login shows disabled message even with new password
+    const disabledLogin = await formLogin(env, 'disreset@example.com', 'reset-pass-456');
+    expect(disabledLogin.headers.get('location')).toBe('/login?e=disabled');
+    await webReq(env, '/api/admin/users/disabled', { id, disabled: false }, admin);
+    const ok = await userSession(env, 'disreset@example.com', 'reset-pass-456');
+    const { data } = await stateOf(env, ok);
+    expect(data.signedInAs).toBe('disreset@example.com');
   });
 });
