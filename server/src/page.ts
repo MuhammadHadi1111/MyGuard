@@ -88,6 +88,7 @@ const APP_JS = `
   var pairOut = '';
   var adminKeyMsg = '';
   var helpMsgs = [];
+  var userNote = '';
 
   function $(id){ return document.getElementById(id); }
   function esc(s){
@@ -452,16 +453,20 @@ const APP_JS = `
     var sel = $('pairuser');
     if (sel) {
       var cur = sel.value;
+      var exists = false;
+      for (var i = 0; i < overview.users.length; i++) if (String(overview.users[i].id) === String(cur)) exists = true;
       var o = '<option value="">No account (PIN lock only)</option>';
       for (var i = 0; i < overview.users.length; i++) {
         o += '<option value="' + overview.users[i].id + '">' + esc(overview.users[i].email || overview.users[i].username) + '</option>';
       }
       sel.innerHTML = o;
-      if (cur) sel.value = cur;
+      if (cur && exists) sel.value = cur;
+      else sel.value = '';
     }
     var h = '';
+    if (userNote) { h += '<p class="note">' + esc(userNote) + '</p>'; userNote = ''; }
     if (!overview.users.length) {
-      h = '<p class="muted small">No user accounts yet. Create one above. Users sign in on the website with the email and password.</p>';
+      h += '<p class="muted small">No user accounts yet. Create one above. Users sign in on the website with the email and password.</p>';
     }
     for (var j = 0; j < overview.users.length; j++) {
       var u = overview.users[j];
@@ -475,6 +480,7 @@ const APP_JS = `
       h += '<div class="btnrow">';
       h += '<button class="btn small" data-uact="pass" data-id="' + u.id + '" data-name="' + esc(uMail) + '">Reset password</button>';
       h += '<button class="btn small' + (u.disabled ? '' : ' danger') + '" data-uact="disable" data-id="' + u.id + '" data-val="' + (u.disabled ? '0' : '1') + '">' + (u.disabled ? 'Enable' : 'Disable') + '</button>';
+      h += '<button class="btn small danger" data-uact="delete" data-id="' + u.id + '" data-name="' + esc(uMail) + '" data-phones="' + u.devices.length + '">Delete</button>';
       h += '</div></div>';
     }
     $('userlist').innerHTML = h;
@@ -686,6 +692,15 @@ const APP_JS = `
         postJson('/api/admin/users/disabled', { id: id, disabled: dis })
           .then(function(){ loadOverview(); refreshNow(); })
           .catch(function(e){ window.alert('Could not change: ' + e.message); });
+      } else if (act === 'delete') {
+        var phones = Number(ua.getAttribute('data-phones') || '0');
+        var dmsg = phones > 0
+          ? 'Delete this user account and its ' + phones + ' phone(s)? This cannot be undone. You can create the same email again after this.'
+          : 'Delete this user account? This cannot be undone. You can create the same email again after this.';
+        if (!window.confirm(dmsg)) return;
+        postJson('/api/admin/users/delete', { id: id })
+          .then(function(){ userNote = 'User deleted.'; loadOverview(); refreshNow(); })
+          .catch(function(e){ window.alert('Could not delete: ' + e.message); });
       }
       return;
     }
@@ -914,6 +929,7 @@ export function setupPage(opts: { email?: string; error?: string | null }): stri
 <style>${CSS}</style>
 </head>
 <body>
+
 <div class="login">
   <div class="card">
     <h1>Set your password</h1>
