@@ -135,6 +135,51 @@ export async function createUser(db: D1Database, email: string, password: string
   return Number(res.meta.last_row_id);
 }
 
+/** Remove a user account and every phone linked to it, so no junk is left. */
+export async function deleteUser(db: D1Database, id: number): Promise<number> {
+  // Collect the phones that belong to this user.
+  const devRows = await db
+    .prepare('SELECT id FROM devices WHERE user_id = ?')
+    .bind(id)
+    .all<{ id: number }>();
+  const deviceIds = (devRows.results ?? []).map((d) => d.id);
+
+  if (deviceIds.length > 0) {
+    // Remove scan_apps rows for scans that belong to these phones.
+    const scanRows = await db
+      .prepare(`SELECT id FROM scans WHERE device_id IN (${deviceIds.map(() => '?').join(',')})`)
+      .bind(...deviceIds)
+      .all<{ id: number }>();
+    const scanIds = (scanRows.results ?? []).map((s) => s.id);
+    if (scanIds.length > 0) {
+      await db
+        .prepare(`DELETE FROM scan_apps WHERE scan_id IN (${scanIds.map(() => '?').join(',')})`)
+        .bind(...scanIds)
+        .run();
+    }
+    await db
+      .prepare(`DELETE FROM apps WHERE device_id IN (${deviceIds.map(() => '?').join(',')})`)
+      .bind(...deviceIds)
+      .run();
+    await db
+      .prepare(`DELETE FROM scans WHERE device_id IN (${deviceIds.map(() => '?').join(',')})`)
+      .bind(...deviceIds)
+      .run();
+    await db.prepare('DELETE FROM devices WHERE user_id = ?').bind(id).run();
+  }
+
+  // Remove any pending login attempts for this user (by id and by email).
+  await db.prepare('DELETE FROM login_attempts WHERE key = ?').bind(`user:${id}`).run();
+  const user = await getUser(db, id);
+  if (user) {
+    const mail = userEmail(user);
+    await db.prepare('DELETE FROM login_attempts WHERE key = ?').bind(`email:${mail}`).run();
+  }
+
+  await db.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
+  return deviceIds.length;
+}
+
 /** Reset the password and end all old sessions of the user. */
 export async function setUserPassword(db: D1Database, id: number, password: string): Promise<void> {
   if (password.length < PASSWORD_MIN || password.length > 200) {
