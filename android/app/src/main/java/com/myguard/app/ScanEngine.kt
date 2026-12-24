@@ -40,6 +40,9 @@ object ScanEngine {
         Prefs.setLastCheckAt(ctx, started)
         AlarmScheduler.ensureScheduled(ctx)
         if (!send) {
+            // Keep the server's last_seen_at fresh even when nothing changed,
+            // so a healthy phone is not shown as "not checked in".
+            refreshVerdictsQuiet(ctx)
             return Outcome(true, false, false, "No change on the phone. Nothing sent.")
         }
 
