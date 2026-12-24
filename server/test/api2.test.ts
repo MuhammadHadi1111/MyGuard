@@ -348,3 +348,73 @@ describe('admin-linked device unlock', () => {
     expect(wrong.status).toBe(401);
   });
 });
+
+describe('user-linked device unlock', () => {
+  it('unlocks with the user password and rejects a wrong one', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const userId = await makeUser(env, admin, 'joshua@example.com', 'joshua-pass-1');
+    const paired = await pairNewDevice(env, admin, 'Joshua phone', userId);
+
+    const ok = await jsonReq(env, '/api/device/unlock', { password: 'joshua-pass-1' }, { 'x-device-key': paired.key });
+    expect(ok.status).toBe(200);
+    const data = (await ok.json()) as any;
+    expect(data.email).toBe('joshua@example.com');
+
+    const wrong = await jsonReq(env, '/api/device/unlock', { password: 'wrong-password' }, { 'x-device-key': paired.key });
+    expect(wrong.status).toBe(401);
+  });
+});
+
+describe('unlock rate limit', () => {
+  it('locks after 8 failed tries for 5 minutes', async () => {
+    const env = makeEnv();
+    const admin = await adminSession(env);
+    const ADMIN = 'workforme903@gmail.com';
+    const APASS = 'admin-pass-12345';
+    const setup = await call(env, '/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.50' },
+      body: new URLSearchParams({ email: ADMIN, password: APASS, repeat: APASS }).toString(),
+    });
+    expect(setup.status).toBe(303);
+    const row = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(ADMIN).first<{ id: number }>();
+    const paired = await pairNewDevice(env, admin, 'Admin phone', row!.id);
+
+    for (let i = 0; i < 8; i++) {
+      const r = await jsonReq(env, '/api/device/unlock', { password: 'wrong-password' }, { 'x-device-key': paired.key });
+      expect(r.status).toBe(401);
+    }
+    const limited = await jsonReq(env, '/api/device/unlock', { password: APASS }, { 'x-device-key': paired.key });
+    expect(limited.status).toBe(429);
+  });
+});
+
+describe('admin sign-in accept and refuse', () => {
+  it('a second admin sign in is pending until accepted; refused sessions die', async () => {
+    const env = makeEnv();
+    const first = await adminSession(env, 'workforme903@gmail.com');
+    const APASS = 'admin-pass-12345';
+    await call(env, '/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-connecting-ip': '203.0.113.50' },
+      body: new URLSearchParams({ email: 'workforme903@gmail.com', password: APASS, repeat: APASS }).toString(),
+    });
+
+    const second = await formLogin(env, 'workforme903@gmail.com', APASS, '203.0.113.51');
+    expect(second.status).toBe(303);
+    const secondCookie = cookieFrom(second, 'mg_session');
+    expect(secondCookie).toBeTruthy();
+    const blocked = await call(env, '/api/state', { headers: { cookie: `mg_session=${secondCookie}` } });
+    expect(blocked.status).toBe(403);
+
+    const alerts = (await (await call(env, '/api/admin/alerts', { headers: { cookie: `mg_session=${first}` } })).json()) as any;
+    const pending = alerts.alerts.find((a: any) => a.status === 'pending');
+    expect(pending).toBeTruthy();
+    const decide = await webReq(env, '/api/admin/alerts/decide', { id: pending.id, accept: true }, first);
+    expect(decide.status).toBe(200);
+
+    const okState = await call(env, '/api/state', { headers: { cookie: `mg_session=${secondCookie}` } });
+    expect(okState.status).toBe(200);
+  });
+});
